@@ -11,6 +11,9 @@ nasm -f bin -o user/hello.bin user/hello.asm
 cp sysroot/boot/adhDOS.kernel isodir/boot/adhDOS.kernel
 cp user/hello.bin isodir/boot/hello.bin
 cat > isodir/boot/grub/grub.cfg << EOF
+set timeout=0
+set default=0
+
 menuentry "adhdos" {
 	multiboot /boot/adhDOS.kernel
 	module /boot/hello.bin

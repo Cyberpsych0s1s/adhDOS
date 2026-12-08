@@ -206,9 +206,21 @@ void memory_init(multiboot_info_t *mboot_info) {
   printf("Lower memory: %dKB\n", mboot_info->mem_lower);
   printf("Upper memory: %dKB\n", mboot_info->mem_upper);
 
-  uint32_t kernel_end_addr = (uint32_t)&kernel_end;
-  memory_start = PAGE_ALIGN(kernel_end_addr);
-  memory_end = 0x1000000 + (mboot_info->mem_upper * 1024);
+  uint32_t reserved_end = (uint32_t)&kernel_end;
+#define RESERVE(end) do { if ((uint32_t)(end) > reserved_end) reserved_end = (uint32_t)(end); } while (0)
+  RESERVE((uint32_t)mboot_info + sizeof(*mboot_info));
+  if (mboot_info->flags & MULTIBOOT_FLAG_MMAP)
+    RESERVE(mboot_info->mmap_addr + mboot_info->mmap_length);
+  if (mboot_info->flags & MULTIBOOT_FLAG_MODS) {
+    multiboot_module_t *mods = (multiboot_module_t *)mboot_info->mods_addr;
+    RESERVE(mboot_info->mods_addr + mboot_info->mods_count * sizeof(multiboot_module_t));
+    for (uint32_t i = 0; i < mboot_info->mods_count; i++)
+      RESERVE(mods[i].mod_end);
+  }
+#undef RESERVE
+  memory_start = PAGE_ALIGN(reserved_end);
+  // mem_upper is KB of memory above 1MB.
+  memory_end = 0x100000 + (mboot_info->mem_upper * 1024);
 
   total_pages = (memory_end - memory_start) / PAGE_SIZE;
     
@@ -293,6 +305,8 @@ void memory_init(multiboot_info_t *mboot_info) {
   // Initialize slab allocator
   slab_init();
 }
+
+uint32_t pmm_get_memory_end(void) { return memory_end; }
 
 uint32_t pmm_get_total_memory(void) {
   return total_pages * PAGE_SIZE;

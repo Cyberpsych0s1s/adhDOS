@@ -60,8 +60,8 @@ void paging_init(void) {
   kernel_space.physical_addr = dir_phys;
   memset(kernel_space.directory, 0, sizeof(page_directory_t));
 
-  uint32_t total_memory = pmm_get_total_memory();
-  uint32_t identity_map_end = total_memory + PAGE_SIZE;
+  
+  uint32_t identity_map_end = PAGE_ALIGN(pmm_get_memory_end());
 
   printf("Identity mapping: 0x00000000 - 0x%08x (%d MB)\n", identity_map_end,
          identity_map_end / (1024 * 1024));

@@ -68,6 +68,7 @@ uint32_t pmm_alloc_pages(uint8_t order);
 void pmm_free_page(uint32_t page_addr);
 void pmm_free_pages(uint32_t page_addr, uint8_t order);
 uint32_t pmm_get_total_memory(void);
+uint32_t pmm_get_memory_end(void);
 uint32_t pmm_get_free_memory(void);
 
 void slab_init(void);
