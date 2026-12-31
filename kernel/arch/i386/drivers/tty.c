@@ -44,6 +44,8 @@ void terminal_scroll(void) {
 }
 
 void terminal_putchar(char c) {
+  if (c == '\t')
+    c = ' ';
   if (c == '\n') {
     terminal_column = 0;
     if (++terminal_row == VGAHEIGHT) {

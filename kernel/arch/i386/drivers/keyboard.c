@@ -1,6 +1,7 @@
 #include <kernel/keyboard.h>
 #include <kernel/tty.h>
 #include <kernel/irq.h>
+#include <kernel/sched.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -16,6 +17,7 @@ typedef struct {
 typedef struct {
     char data[KEYBOARD_BUFFER_SIZE];
     uint32_t head;
+    uint32_t committed;
     uint32_t tail;
 } keyboard_buffer_t;
 
@@ -62,6 +64,8 @@ static const keymap_t keymap[128] = {
 };
 
 static keyboard_buffer_t keyboard_buffer = {0};
+static task_t *reader_head;
+static task_t *reader_tail;
 
 _Static_assert(sizeof(keymap_t) == 2, "Invalid keymap entry size");
 _Static_assert(sizeof(keymap) == 256, "Invalid keymap table size");
@@ -96,26 +100,22 @@ char keyboard_scancode_to_ascii(uint8_t scancode, bool shift) {
     return ch;
 }
 
-static bool keyboard_buffer_empty(void) {
-    return (keyboard_buffer.head == keyboard_buffer.tail);
-}
-
-static bool keyboard_buffer_full(void) {
-    return ((keyboard_buffer.head + 1) % KEYBOARD_BUFFER_SIZE == keyboard_buffer.tail);
-}
-
 static bool keyboard_buffer_push(char ch) {
-    if (keyboard_buffer_full()){
+    uint32_t next = (keyboard_buffer.head + 1) % KEYBOARD_BUFFER_SIZE;
+    if (next == keyboard_buffer.tail)
         return false;
-    } else {
-        keyboard_buffer.data[keyboard_buffer.head] = ch;
-        keyboard_buffer.head = (keyboard_buffer.head + 1) & (KEYBOARD_BUFFER_SIZE - 1);
-    }
+    if (ch != '\n' && (next + 1) % KEYBOARD_BUFFER_SIZE == keyboard_buffer.tail)
+        return false;
+
+    keyboard_buffer.data[keyboard_buffer.head] = ch;
+    keyboard_buffer.head = next;
+    if (ch == '\n')
+        keyboard_buffer.committed = next;
     return true;
 }
 
 static bool keyboard_buffer_pop(char *ch){
-    if (keyboard_buffer_empty() || ch == NULL){
+    if (keyboard_buffer.tail == keyboard_buffer.committed || ch == NULL){
         return false;
     } else {
         *ch = keyboard_buffer.data[keyboard_buffer.tail];
@@ -137,6 +137,54 @@ bool keyboard_try_read(char *ch) {
     }
 
     return true;
+}
+
+char keyboard_read_char(void) {
+    uint32_t flags;
+    char ch;
+    irq_save_disable(&flags);
+    while (!keyboard_buffer_pop(&ch)) {
+        task_t *reader = process_current();
+        reader->state = TASK_INTERRUPTIBLE;
+        scheduler_dequeue(reader);
+
+        if (reader_tail)
+            reader_tail->next = reader;
+        else
+            reader_head = reader;
+        reader_tail = reader;
+        process_yield();
+    }
+    irq_restore(flags);
+    return ch;
+}
+
+static void keyboard_wake_reader(void) {
+    task_t *reader = reader_head;
+    if (!reader)
+        return;
+
+    reader_head = reader->next;
+    if (!reader_head)
+        reader_tail = NULL;
+    reader->next = NULL;
+    reader->state = TASK_RUNNING;
+    scheduler_enqueue(reader);
+}
+
+static void keyboard_accept_input(char ch) {
+    if (ch == '\b') {
+        if (keyboard_buffer.head == keyboard_buffer.committed)
+            return;
+        keyboard_buffer.head = (keyboard_buffer.head + KEYBOARD_BUFFER_SIZE - 1)
+                               % KEYBOARD_BUFFER_SIZE;
+    } else if (!keyboard_buffer_push(ch)) {
+        return;
+    }
+
+    terminal_putchar(ch);
+    if (ch == '\n')
+        keyboard_wake_reader();
 }
 
 void keyboard_set_leds(bool caps, bool num, bool scroll) {
@@ -179,40 +227,14 @@ void keyboard_handle_interrupt(void) {
             }
             break;
             
-        case KEY_F1:
-            if (!key_released) {
-                printf("[F1 pressed]\n");
-            }
-            break;
-            
-        case KEY_F2:
-            if (!key_released) {
-                printf("[F2 pressed]\n");
-            }
-            break;
-            
         case KEY_ESC:
-            if (!key_released) {
-                printf("[ESC pressed]\n");
-            }
             break;
             
         default:
-            if (!key_released) {
+            if (!key_released && !keyboard_state.ctrl_pressed && !keyboard_state.alt_pressed) {
                 char ascii = keyboard_scancode_to_ascii(scancode, keyboard_state.shift_pressed);
-                if (ascii != 0) {
-                    if (keyboard_state.ctrl_pressed) {
-                        printf("^%c", ascii);
-                    } else if (keyboard_state.alt_pressed) {
-                        printf("Alt+%c", ascii);
-                    } else {
-                        if (keyboard_buffer_push(ascii)){
-                            terminal_putchar(ascii);
-                        }
-                    }
-                } else {
-                    printf("[Unknown key: 0x%x]\n", scancode);
-                }
+                if (ascii)
+                    keyboard_accept_input(ascii);
             }
             break;
     }

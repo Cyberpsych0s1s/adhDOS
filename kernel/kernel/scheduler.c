@@ -138,9 +138,11 @@ void scheduler_tick(void) {
         return;
     }
 
+#ifdef ADHDOS_SELFTEST
     if (tick_count % 100 == 0)
         printf("Tick %d: PID %d q%d time_rem=%d\n",
                tick_count, current->pid, current->queue_level, current->time_remaining);
+#endif
 
     if (current->time_remaining > 0)
         current->time_remaining--;

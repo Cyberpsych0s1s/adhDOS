@@ -3,6 +3,7 @@
 #include <kernel/process.h>
 #include <kernel/syscall.h>
 #include <kernel/tty.h>
+#include <kernel/keyboard.h>
 #include <stdio.h>
 
 static int sys_exit(int status) {
@@ -21,10 +22,26 @@ static int sys_write(int fd, const char *buf, size_t count) {
 }
 
 static int sys_read(int fd, char *buf, size_t count) {
-  (void)fd;
-  (void)buf;
-  (void)count;
-  return -1;
+  if (fd != 0)
+    return -1;
+  if (count == 0)
+    return 0;
+  if (buf == NULL)
+    return -1;
+
+  // the stack is (currently) the only writable user mapping
+  uintptr_t ubuf = (uintptr_t)buf;
+  if (ubuf < USER_STACK_BOTTOM || ubuf >= USER_STACK_TOP)
+    return -1;
+  if (count > USER_STACK_TOP - ubuf)
+    return -1;
+
+  size_t bytes_read = 0;
+  char ch = keyboard_read_char();
+  do {
+    buf[bytes_read++] = ch;
+  } while (ch != '\n' && bytes_read < count && keyboard_try_read(&ch));
+  return (int)bytes_read;
 }
 
 int syscall_handler(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx,

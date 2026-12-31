@@ -43,6 +43,7 @@ void keyboard_handle_interrupt(void);
 char keyboard_scancode_to_ascii(uint8_t scancode, bool shift);
 void keyboard_set_leds(bool caps, bool num, bool scroll);
 bool keyboard_try_read(char *ch);
+char keyboard_read_char(void);
 
 extern keyboard_state_t keyboard_state;
 

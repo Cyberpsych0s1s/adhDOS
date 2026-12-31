@@ -12,6 +12,7 @@
 #include <kernel/tty.h>
 #include <stdio.h>
 
+#ifdef ADHDOS_SELFTEST
 void test_task_1(void) {
   printf("Task 1: Monitor started.\n");
   int loop_count = 0;
@@ -35,7 +36,6 @@ void test_task_2(void) {
   process_exit(123);
 }
 
-#ifdef ADHDOS_SELFTEST
 static volatile unsigned completed;
 
 static void short_task(void) {
@@ -101,12 +101,9 @@ void kernel_main(multiboot_info_t *mboot_info) {
     printf("Boot tests FAILED\n");
     for (;;) asm volatile("cli; hlt");
   }
+  process_create("monitor", test_task_1, 0);
+  process_create("doomed", test_task_2, 0);
 #endif
-
-  task_t *t1 = process_create("monitor", test_task_1, 0);
-  task_t *t2 = process_create("doomed", test_task_2, 0);
-  (void)t1;
-  (void)t2;
 
   if ((mboot_info->flags & MULTIBOOT_FLAG_MODS) && mboot_info->mods_count > 0) {
     multiboot_module_t *mod = (multiboot_module_t *)mboot_info->mods_addr;
