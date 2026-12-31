@@ -25,7 +25,7 @@ export CPPFLAGS='-D_LIBC_LIMITS_H_'
 
 # Configure the cross-compiler to use the desired system root.
 export SYSROOT="$(pwd)/sysroot"
-export CC="$CC --sysroot=$SYSROOT"
+export CC="$CC --sysroot=\"$SYSROOT\""
 
 # Work around that the -elf gcc targets doesn't have a system include directory
 # because it was configured with --without-headers rather than --with-sysroot.

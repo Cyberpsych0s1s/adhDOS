@@ -90,11 +90,11 @@ clean:
 install: install-headers install-kernel
 
 install-headers:
-	mkdir -p $(DESTDIR)$(INCLUDEDIR)
-	cp -R --preserve=timestamps include/. $(DESTDIR)$(INCLUDEDIR)/.
+	mkdir -p "$(DESTDIR)$(INCLUDEDIR)"
+	cp -R --preserve=timestamps include/. "$(DESTDIR)$(INCLUDEDIR)/."
 
 install-kernel: adhDOS.kernel
-	mkdir -p $(DESTDIR)$(BOOTDIR)
-	cp adhDOS.kernel $(DESTDIR)$(BOOTDIR)
+	mkdir -p "$(DESTDIR)$(BOOTDIR)"
+	cp adhDOS.kernel "$(DESTDIR)$(BOOTDIR)"
 
 -include $(OBJS:.o=.d)

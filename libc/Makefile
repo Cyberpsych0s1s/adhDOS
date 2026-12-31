@@ -83,12 +83,12 @@ clean:
 install: install-headers install-libs
 
 install-headers:
-	mkdir -p $(DESTDIR)$(INCLUDEDIR)
-	cp -R --preserve=timestamps include/. $(DESTDIR)$(INCLUDEDIR)/.
+	mkdir -p "$(DESTDIR)$(INCLUDEDIR)"
+	cp -R --preserve=timestamps include/. "$(DESTDIR)$(INCLUDEDIR)/."
 
 install-libs: $(BINARIES)
-	mkdir -p $(DESTDIR)$(LIBDIR)
-	cp $(BINARIES) $(DESTDIR)$(LIBDIR)
+	mkdir -p "$(DESTDIR)$(LIBDIR)"
+	cp $(BINARIES) "$(DESTDIR)$(LIBDIR)"
 
 -include $(OBJS:.o=.d)
 -include $(LIBK_OBJS:.o=.d)
