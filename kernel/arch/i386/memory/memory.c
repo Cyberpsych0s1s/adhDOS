@@ -1,4 +1,5 @@
 #include <kernel/memory.h>
+#include <kernel/paging.h>
 #include <kernel/multiboot.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,7 +24,7 @@ uint8_t get_order(size_t size) {
         order++;
     }
 
-    return (order <= MAX_ORDER) ? order : MAX_ORDER;
+    return order; // MAX_ORDER + 1 is rejected by pmm_alloc_pages.
 }
 
 static bool is_address_aligned(uint32_t addr, uint8_t order) {
@@ -220,7 +221,8 @@ void memory_init(multiboot_info_t *mboot_info) {
 #undef RESERVE
   memory_start = PAGE_ALIGN(reserved_end);
   // mem_upper is KB of memory above 1MB.
-  memory_end = 0x100000 + (mboot_info->mem_upper * 1024);
+  uint64_t end = 0x100000ULL + (uint64_t)mboot_info->mem_upper * 1024;
+  memory_end = end > USER_BASE ? USER_BASE : PAGE_ALIGN_DOWN((uint32_t)end);
 
   total_pages = (memory_end - memory_start) / PAGE_SIZE;
     
@@ -277,7 +279,8 @@ void memory_init(multiboot_info_t *mboot_info) {
            (uint32_t)(mmap->addr + mmap->len - 1),
            (mmap->type == MULTIBOOT_MEMORY_AVAILABLE) ? "Available" : "Reserved");
 
-    if (mmap->type == MULTIBOOT_MEMORY_AVAILABLE && mmap->addr >= 0x100000) {
+    if (mmap->type == MULTIBOOT_MEMORY_AVAILABLE && mmap->addr >= 0x100000 &&
+        mmap->addr < memory_end) {
       uint32_t region_start = (uint32_t)mmap->addr;
       uint32_t region_length = (uint32_t)mmap->len;
 
@@ -594,6 +597,7 @@ void *kmalloc(size_t size) {
   if (size == 0) return NULL;
 
   #if MEMORY_DEBUG
+  if (size > SIZE_MAX - sizeof(alloc_header_t)) return NULL;
   size_t total_size = size + sizeof(alloc_header_t);
   #else
   size_t total_size = size;
@@ -642,6 +646,7 @@ void *kmalloc(size_t size) {
 }
 
 void *kcalloc(size_t count, size_t size) {
+  if (size && count > SIZE_MAX / size) return NULL;
   size_t user_size = count * size;
   void *ptr = kmalloc(user_size);
 
@@ -939,7 +944,7 @@ bool memory_run_tests(void) {
     
     // Test 7: Stress test - many small allocations
     printf("Test 7: Stress test (1000 small allocations)... ");
-    void *ptrs[1000];
+    void *ptrs[1000] = {0};
     bool stress_passed = true;
     
     // Allocate
@@ -967,7 +972,7 @@ bool memory_run_tests(void) {
     
     // Test 8: Fragment and coalesce test
     printf("Test 8: Fragmentation/coalescing... ");
-    void *frag_ptrs[10];
+    void *frag_ptrs[10] = {0};
     
     // Allocate 10 consecutive pages
     for (int i = 0; i < 10; i++) {
@@ -1006,7 +1011,7 @@ cleanup_frag:
     // Test 9: Slab allocator - small size testing
     printf("Test 9: Slab allocator small sizes (8-96 bytes)... ");
     bool slab_test_passed = true;
-    void *slab_ptrs[50];
+    void *slab_ptrs[6] = {0};
     
     // Test various small sizes that should use slab allocator
     size_t test_sizes[] = {8, 16, 24, 32, 48, 64, 80, 96};
@@ -1053,7 +1058,7 @@ cleanup_frag:
     
 cleanup_slab:
     // Clean up any remaining slab test pointers
-    for (int i = 0; i < 50; i++) {
+    for (int i = 0; i < 6; i++) {
         if (slab_ptrs[i]) {
             kfree(slab_ptrs[i]);
         }
@@ -1097,7 +1102,7 @@ cleanup_slab:
     // Test 11: Cache efficiency test
     printf("Test 11: Cache efficiency test... ");
     bool efficiency_passed = true;
-    void *cache_ptrs[100];
+    void *cache_ptrs[100] = {0};
     
     // Allocate many small objects to fill up slabs
     for (int i = 0; i < 100; i++) {
@@ -1160,6 +1165,17 @@ cleanup_slab:
         all_passed = false;
     }
     
+    size_t limit = MIN_BLOCK_SIZE << MAX_ORDER;
+    #if MEMORY_DEBUG
+    limit -= sizeof(alloc_header_t);
+    #endif
+    void *largest = kmalloc(limit);
+    bool bounds = largest && !kmalloc(limit + 1) && !kmalloc(SIZE_MAX)
+                  && !kcalloc(SIZE_MAX / 2 + 2, 2);
+    kfree(largest);
+    printf("Test 12: Allocation limits... %s\n", bounds ? "PASS" : "FAIL");
+    all_passed &= bounds;
+
     printf("=== Test Results ===\n");
     printf("Overall result: %s\n", all_passed ? "ALL TESTS PASSED!" : "SOME TESTS FAILED!");
     

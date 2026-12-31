@@ -27,7 +27,7 @@ static int sys_read(int fd, char *buf, size_t count) {
   return -1;
 }
 
-void syscall_handler(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx,
+int syscall_handler(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx,
                      uint32_t esi, uint32_t edi) {
   (void)esi;
   (void)edi;
@@ -50,7 +50,7 @@ void syscall_handler(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx,
     break;
   }
 
-  asm volatile("movl %0, %%eax" ::"r"(ret));
+  return ret;
 }
 
 void syscall_init(void) {

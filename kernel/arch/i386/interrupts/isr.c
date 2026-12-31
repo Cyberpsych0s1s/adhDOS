@@ -50,10 +50,13 @@ static volatile uint32_t timer_ticks = 0;
 
 void isr_handler(struct registers *regs) {
   if (regs->int_no == 128) {
-    if (regs->eax == SYSCALL_YIELD)
+    if (regs->eax == SYSCALL_YIELD) {
+      regs->eax = 0;
       schedule(true);
-    else
-      syscall_handler(regs->eax, regs->ebx, regs->ecx, regs->edx, regs->esi, regs->edi);
+    } else {
+      regs->eax = syscall_handler(regs->eax, regs->ebx, regs->ecx, regs->edx,
+                                  regs->esi, regs->edi);
+    }
     return;
   }
 

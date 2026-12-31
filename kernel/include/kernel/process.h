@@ -9,8 +9,8 @@
 #define TASK_NAME_MAX 32
 #define KERNEL_STACK_SIZE 8192
 
-#define USER_CODE_VA      0x00400000
-#define USER_STACK_TOP    0xC0000000
+#define USER_CODE_VA      USER_BASE
+#define USER_STACK_TOP    0xFFFFF000u
 #define USER_STACK_BOTTOM (USER_STACK_TOP - 0x1000)
 
 typedef enum {

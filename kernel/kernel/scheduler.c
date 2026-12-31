@@ -165,14 +165,14 @@ void schedule(bool voluntary) {
 
     task_t *prev = process_current();
 
-    if (prev && prev->state == TASK_RUNNING) {
+    if (prev && prev != idle_process && prev->state == TASK_RUNNING) {
         int new_level = prev->queue_level;
         if (!voluntary && new_level < NUM_QUEUES - 1) {
             new_level++;
             _log_demotion(prev->pid, prev->name, prev->queue_level, new_level);
         }
         _dequeue_locked(prev);
-        prev->time_remaining = queue_slices[new_level];
+        if (!voluntary) prev->time_remaining = queue_slices[new_level];
         _enqueue_locked(prev, new_level);
     }
 
@@ -183,7 +183,6 @@ void schedule(bool voluntary) {
         return;
     }
 
-    next->time_remaining = queue_slices[next->queue_level];
     next->stats.exec_start = timer_get_ticks();
     tss_set_kernel_stack((uint32_t)next->kernel_stack + KERNEL_STACK_SIZE);
 

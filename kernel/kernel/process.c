@@ -9,7 +9,14 @@
 task_t *process_table[MAX_PROCESSES];
 task_t *current_task = NULL;
 task_t *idle_process = NULL;
-static int next_pid = 1;
+static task_t *reaper;
+
+// A PID names a live table slot. Reaping releases it for reuse.
+static int free_slot(void) {
+  for (int i = 0; i < MAX_PROCESSES; i++)
+    if (!process_table[i]) return i;
+  return -1;
+}
 
 void reaper_task(void);
 
@@ -22,7 +29,6 @@ void idle_task(void) {
 void process_init(void) {
   memset(process_table, 0, sizeof(process_table));
   current_task = NULL;
-  next_pid = 1;
 
   idle_process = process_create("idle", idle_task, IDLE_PRIORITY);
   if (!idle_process) {
@@ -31,7 +37,9 @@ void process_init(void) {
       asm volatile("hlt");
   }
 
-  task_t *reaper = process_create("reaper", reaper_task, 10);
+  // Idle is the fallback, never a competitor in the lowest queue.
+  scheduler_dequeue(idle_process);
+  reaper = process_create("reaper", reaper_task, 10);
   if (!reaper){
     printf("WARNING: Failed to create reaper task");
   }
@@ -41,7 +49,8 @@ void process_init(void) {
 
 task_t *process_create(const char *name, void (*entry_point)(void),
                        int priority) {
-  if (next_pid >= MAX_PROCESSES) {
+  int slot = free_slot();
+  if (slot < 0) {
     return NULL;
   }
 
@@ -52,7 +61,7 @@ task_t *process_create(const char *name, void (*entry_point)(void),
 
   memset(task, 0, sizeof(task_t));
 
-  task->pid = next_pid++;
+  task->pid = slot + 1;
   strncpy(task->name, name, TASK_NAME_MAX - 1);
   task->name[TASK_NAME_MAX - 1] = '\0';
 
@@ -60,7 +69,7 @@ task_t *process_create(const char *name, void (*entry_point)(void),
   task->policy = SCHED_NORMAL;
   task->priority = priority;
   task->queue_level = (priority == IDLE_PRIORITY) ? NUM_QUEUES - 1 : 0;
-  task->time_slice = DEFAULT_TIME_SLICE;
+  task->time_slice = queue_slices[task->queue_level];
   task->time_remaining = task->time_slice;
 
   task->kernel_stack = kmalloc(KERNEL_STACK_SIZE);
@@ -127,12 +136,7 @@ task_t *process_create(const char *name, void (*entry_point)(void),
   task->context.cs = 0x08;
   task->context.ds = 0x10;
 
-  for (int i = 0; i < MAX_PROCESSES; i++) {
-    if (process_table[i] == NULL) {
-      process_table[i] = task;
-      break;
-    }
-  }
+  process_table[slot] = task;
 
   scheduler_enqueue(task);
 
@@ -140,7 +144,8 @@ task_t *process_create(const char *name, void (*entry_point)(void),
 }
 
 task_t *process_create_user(const char *name, uint32_t entry_va, int priority) {
-  if (next_pid >= MAX_PROCESSES)
+  int slot = free_slot();
+  if (slot < 0)
     return NULL;
 
   task_t *task = (task_t *)kmalloc(sizeof(task_t));
@@ -149,7 +154,7 @@ task_t *process_create_user(const char *name, uint32_t entry_va, int priority) {
 
   memset(task, 0, sizeof(task_t));
 
-  task->pid = next_pid++;
+  task->pid = slot + 1;
   strncpy(task->name, name, TASK_NAME_MAX - 1);
   task->name[TASK_NAME_MAX - 1] = '\0';
 
@@ -158,7 +163,7 @@ task_t *process_create_user(const char *name, uint32_t entry_va, int priority) {
   task->priority = priority;
   task->queue_level = 0;
   task->is_user = true;
-  task->time_slice = DEFAULT_TIME_SLICE;
+  task->time_slice = queue_slices[task->queue_level];
   task->time_remaining = task->time_slice;
 
   task->kernel_stack = kmalloc(KERNEL_STACK_SIZE);
@@ -181,8 +186,15 @@ task_t *process_create_user(const char *name, uint32_t entry_va, int priority) {
     kfree(task);
     return NULL;
   }
-  paging_map_page(task->mm, USER_STACK_BOTTOM, user_stack_phys,
-                  PAGE_PRESENT | PAGE_WRITE | PAGE_USER);
+  memset((void *)user_stack_phys, 0, PAGE_SIZE);
+  if (!paging_map_page(task->mm, USER_STACK_BOTTOM, user_stack_phys,
+                       PAGE_PRESENT | PAGE_WRITE | PAGE_USER)) {
+    pmm_free_page(user_stack_phys);
+    paging_destroy_address_space(task->mm);
+    kfree(task->kernel_stack);
+    kfree(task);
+    return NULL;
+  }
 
   uint32_t *stack = (uint32_t *)((char *)task->kernel_stack + KERNEL_STACK_SIZE);
 
@@ -213,12 +225,7 @@ task_t *process_create_user(const char *name, uint32_t entry_va, int priority) {
   task->context.ds = USER_DATA_SEGMENT;
   task->context.ss = USER_DATA_SEGMENT;
 
-  for (int i = 0; i < MAX_PROCESSES; i++) {
-    if (process_table[i] == NULL) {
-      process_table[i] = task;
-      break;
-    }
-  }
+  process_table[slot] = task;
 
   scheduler_enqueue(task);
   return task;
@@ -250,6 +257,7 @@ void process_set_current(task_t *task) { current_task = task; }
 
 void process_exit(int exit_code) {
   task_t *current = process_current();
+  asm volatile("cli" ::: "memory");
   current->exit_code = exit_code;
   current->state = TASK_ZOMBIE;
 
@@ -258,9 +266,12 @@ void process_exit(int exit_code) {
   printf("Process %d (%s) exiting with code %d\n", current->pid, current->name,
          exit_code);
 
-  schedule(true);
-
-  asm volatile("sti");
+  if (reaper && reaper->state == TASK_INTERRUPTIBLE) {
+    reaper->state = TASK_RUNNING;
+    scheduler_enqueue(reaper);
+  }
+  // Switch through the interrupt return path before the reaper frees our stack.
+  process_yield();
   for (;;)
     asm volatile("hlt");
 }
@@ -317,17 +328,18 @@ task_t *process_get_by_pid(int pid) {
 // Reaper.... Awww Man!
 void reaper_task(void) {
   while (1) {
-    bool reaped_any = false;
+    // Keep the scan and transition to sleep atomic with respect to exit.
+    asm volatile("cli" ::: "memory");
     for (int i = 0; i < MAX_PROCESSES; i++) {
       task_t *task = process_table[i];
       if (task && task->state == TASK_ZOMBIE) {
         printf("Reaper: Killing Task (%d)\n", task->pid);
         process_destroy(task);
-        reaped_any = true;
       }
     }
-    if (!reaped_any) {
-      process_yield();
-    }
+    reaper->state = TASK_INTERRUPTIBLE;
+    scheduler_dequeue(reaper);
+    process_yield();
+    asm volatile("sti" ::: "memory");
   }
 }

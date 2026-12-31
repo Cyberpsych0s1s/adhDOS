@@ -6,7 +6,6 @@
 static address_space_t kernel_space;
 static address_space_t *current_space = NULL;
 
-extern uint32_t kernel_end;
 
 static void flush_tlb_single(uint32_t addr) {
   asm volatile("invlpg (%0)" ::"r"(addr) : "memory");
@@ -38,7 +37,7 @@ static page_table_t *get_page_table(address_space_t *space, uint32_t virtual,
     memset(table, 0, sizeof(page_table_t));
 
     (*space->directory)[dir_index] =
-        table_phys | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
+        table_phys | PAGE_PRESENT | PAGE_WRITE | (virtual >= USER_BASE ? PAGE_USER : 0);
     flush_tlb_single(virtual);
 
     return table;
@@ -75,38 +74,16 @@ void paging_init(void) {
 }
 
 address_space_t *paging_create_address_space(void) {
-  printf("paging_create_address_space: allocating space struct\n");
-  address_space_t *space = (address_space_t *)kmalloc(sizeof(address_space_t));
-  if (!space)
-    return NULL;
-
-  printf("paging_create_address_space: allocating page directory\n");
-  uint32_t dir_phys = pmm_alloc_page();
-  printf("paging_create_address_space: got physical addr 0x%08x\n", dir_phys);
-  if (!dir_phys) {
+  address_space_t *space = kmalloc(sizeof(*space));
+  if (!space) return NULL;
+  space->physical_addr = pmm_alloc_page();
+  if (!space->physical_addr) {
     kfree(space);
     return NULL;
   }
-
-  space->directory = (page_directory_t *)dir_phys;
-  space->physical_addr = dir_phys;
-  printf("paging_create_address_space: about to memset at 0x%08x\n", (uint32_t)space->directory);
-  memset(space->directory, 0, sizeof(page_directory_t));
-  printf("paging_create_address_space: memset done\n");
-
-  uint32_t kernel_end_dir = PAGE_DIR_INDEX((uint32_t)&kernel_end);
-  printf("paging_create_address_space: copying kernel entries 0-%d and 768-1023\n", kernel_end_dir);
-
-  for (int i = 0; i <= kernel_end_dir + 32; i++) {
-    if ((*kernel_space.directory)[i] & PAGE_PRESENT) {
-      (*space->directory)[i] = (*kernel_space.directory)[i];
-    }
-  }
-
-  for (int i = 768; i < TABLES_PER_DIR; i++) {
-    (*space->directory)[i] = (*kernel_space.directory)[i];
-  }
-
+  space->directory = (page_directory_t *)space->physical_addr;
+  // The kernel directory has no user entries. Share all direct-map tables.
+  memcpy(space->directory, kernel_space.directory, sizeof(page_directory_t));
   return space;
 }
 
@@ -114,13 +91,7 @@ void paging_destroy_address_space(address_space_t *space) {
   if (!space || space == &kernel_space)
     return;
 
-  uint32_t kernel_end_dir = PAGE_DIR_INDEX((uint32_t)&kernel_end);
-
-  for (int i = 0; i < 768; i++) {
-    if (i <= kernel_end_dir + 32) {
-      continue;
-    }
-
+  for (unsigned i = PAGE_DIR_INDEX(USER_BASE); i < TABLES_PER_DIR; i++) {
     uint32_t dir_entry = (*space->directory)[i];
     if (dir_entry & PAGE_PRESENT) {
       page_table_t *table =
@@ -152,7 +123,8 @@ address_space_t *paging_get_kernel_space(void) { return &kernel_space; }
 
 bool paging_map_page(address_space_t *space, uint32_t virtual,
                      uint32_t physical, uint32_t flags) {
-  if (!space)
+  if (!space || (space == &kernel_space) != (virtual < USER_BASE) ||
+      (virtual < USER_BASE && (flags & PAGE_USER)))
     return false;
 
   page_table_t *table = get_page_table(space, virtual, true);
@@ -171,7 +143,7 @@ bool paging_map_page(address_space_t *space, uint32_t virtual,
 }
 
 bool paging_unmap_page(address_space_t *space, uint32_t virtual) {
-  if (!space)
+  if (!space || (space == &kernel_space) != (virtual < USER_BASE))
     return false;
 
   page_table_t *table = get_page_table(space, virtual, false);

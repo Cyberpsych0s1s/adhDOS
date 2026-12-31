@@ -4,6 +4,9 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+// Low 3 GiB are reserved for the supervisor-only physical direct map.
+#define USER_BASE 0xC0000000u
+
 #define PAGE_PRESENT    0x001
 #define PAGE_WRITE      0x002
 #define PAGE_USER       0x004

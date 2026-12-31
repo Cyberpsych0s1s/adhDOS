@@ -1,4 +1,4 @@
-[org 0x400000]
+[org 0xC0000000]
 bits 32
 
 _start:
@@ -8,8 +8,11 @@ _start:
     mov edx, msg_len
     int 0x80
 
-    mov eax, 1
+    ; Exit successfully only if write returned the exact byte count.
     xor ebx, ebx
+    cmp eax, msg_len
+    setne bl
+    mov eax, 1
     int 0x80
 
     jmp $

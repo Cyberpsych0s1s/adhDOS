@@ -15,6 +15,9 @@ INCLUDEDIR?=$(PREFIX)/include
 
 CFLAGS:=$(CFLAGS) -ffreestanding -Wall -Wextra
 CPPFLAGS:=$(CPPFLAGS) -D__is_kernel -Iinclude
+ifeq ($(ADHDOS_SELFTEST),1)
+CPPFLAGS+=-DADHDOS_SELFTEST
+endif
 LDFLAGS:=$(LDFLAGS)
 LIBS:=$(LIBS) -nostdlib -lk -lgcc
 
