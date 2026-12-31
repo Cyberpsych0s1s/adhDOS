@@ -1,7 +1,10 @@
 #include <kernel/keyboard.h>
 #include <kernel/tty.h>
+#include <kernel/irq.h>
 #include <stdint.h>
 #include <stdio.h>
+
+#define KEYBOARD_BUFFER_SIZE 256
 
 keyboard_state_t keyboard_state = {0};
 
@@ -9,6 +12,12 @@ typedef struct {
     char normal;
     char shifted;
 } keymap_t;
+
+typedef struct {
+    char data[KEYBOARD_BUFFER_SIZE];
+    uint32_t head;
+    uint32_t tail;
+} keyboard_buffer_t;
 
 static const keymap_t keymap[128] = {
     [KEY_ESC]       = {27,   27},
@@ -52,8 +61,13 @@ static const keymap_t keymap[128] = {
     [0x4E] = {'+', '+'},
 };
 
+static keyboard_buffer_t keyboard_buffer = {0};
+
 _Static_assert(sizeof(keymap_t) == 2, "Invalid keymap entry size");
 _Static_assert(sizeof(keymap) == 256, "Invalid keymap table size");
+_Static_assert(KEYBOARD_BUFFER_SIZE > 1 &&
+               (KEYBOARD_BUFFER_SIZE & (KEYBOARD_BUFFER_SIZE - 1)) == 0,
+               "Keyboard buffer size must be a power of two");
 
 void keyboard_init(void) {
     keyboard_state.shift_pressed = false;
@@ -80,6 +94,49 @@ char keyboard_scancode_to_ascii(uint8_t scancode, bool shift) {
         }
     }
     return ch;
+}
+
+static bool keyboard_buffer_empty(void) {
+    return (keyboard_buffer.head == keyboard_buffer.tail);
+}
+
+static bool keyboard_buffer_full(void) {
+    return ((keyboard_buffer.head + 1) % KEYBOARD_BUFFER_SIZE == keyboard_buffer.tail);
+}
+
+static bool keyboard_buffer_push(char ch) {
+    if (keyboard_buffer_full()){
+        return false;
+    } else {
+        keyboard_buffer.data[keyboard_buffer.head] = ch;
+        keyboard_buffer.head = (keyboard_buffer.head + 1) & (KEYBOARD_BUFFER_SIZE - 1);
+    }
+    return true;
+}
+
+static bool keyboard_buffer_pop(char *ch){
+    if (keyboard_buffer_empty() || ch == NULL){
+        return false;
+    } else {
+        *ch = keyboard_buffer.data[keyboard_buffer.tail];
+        keyboard_buffer.tail = (keyboard_buffer.tail + 1) & (KEYBOARD_BUFFER_SIZE - 1);
+    }
+    return true;
+}
+
+bool keyboard_try_read(char *ch) {
+    uint32_t flags;
+
+    irq_save_disable(&flags);
+
+    if (keyboard_buffer_pop(ch)) {
+        irq_restore(flags);
+    } else {
+        irq_restore(flags);
+        return false;
+    }
+
+    return true;
 }
 
 void keyboard_set_leds(bool caps, bool num, bool scroll) {
@@ -149,7 +206,9 @@ void keyboard_handle_interrupt(void) {
                     } else if (keyboard_state.alt_pressed) {
                         printf("Alt+%c", ascii);
                     } else {
-                        terminal_putchar(ascii);
+                        if (keyboard_buffer_push(ascii)){
+                            terminal_putchar(ascii);
+                        }
                     }
                 } else {
                     printf("[Unknown key: 0x%x]\n", scancode);

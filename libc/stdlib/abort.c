@@ -3,11 +3,10 @@
 
 __attribute__((__noreturn__)) void abort(void) {
 #if defined(__is_libk)
-  // Kernel panic
   printf("KERNEL PANIC: abort() called\n");
   printf("System halted.\n");
 
-  asm volatile("cli"); // Clear interrupt flag
+  asm volatile("cli");
   for (;;) {
     asm volatile("hlt");
   }

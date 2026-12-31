@@ -26,10 +26,8 @@ void idt_init(void) {
   idt_pointer.limit = (sizeof(struct idt_entry) * IDT_ENTRIES) - 1;
   idt_pointer.base = (uint32_t)&idt_entries;
 
-  // Clear the IDT
   memset(&idt_entries, 0, sizeof(struct idt_entry) * IDT_ENTRIES);
 
-  // Remap the PIC before setting the irq handlers
   pic_init();
 
   // Install CPU exception handlers (ISRs 0-31)
@@ -84,9 +82,8 @@ void idt_init(void) {
   idt_set_gate(46, (uint32_t)irq14, KERNEL_CODE_SEGMENT, IDT_INT_GATE_32);
   idt_set_gate(47, (uint32_t)irq15, KERNEL_CODE_SEGMENT, IDT_INT_GATE_32);
 
-  // Install software interrupt for process yield (INT 0x80)
+  // INT 0x80 handles both syscalls and voluntary yields.
   idt_set_gate(128, (uint32_t)isr128, KERNEL_CODE_SEGMENT, IDT_INT_GATE_USER);
 
-  // Load the IDT
   idt_flush((uint32_t)&idt_pointer);
 }

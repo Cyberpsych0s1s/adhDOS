@@ -57,7 +57,6 @@ $(ARCHDIR)/boot/crtn.o \
 
 all: adhDOS.kernel
 
-# Generate assembly offsets header
 $(ARCHDIR)/asm_offsets.h: $(ARCHDIR)/gen_offsets.c include/kernel/process.h include/kernel/paging.h
 	@echo "Generating assembly offsets..."
 	@gcc -m32 -Iinclude -I../libc/include -o $(ARCHDIR)/gen_offsets $(ARCHDIR)/gen_offsets.c
@@ -65,7 +64,6 @@ $(ARCHDIR)/asm_offsets.h: $(ARCHDIR)/gen_offsets.c include/kernel/process.h incl
 	@rm -f $(ARCHDIR)/gen_offsets
 	@echo "Generated $(ARCHDIR)/asm_offsets.h"
 
-# Assembly files depend on offsets header
 $(ARCHDIR)/cpu/idt_asm.o: $(ARCHDIR)/asm_offsets.h
 
 adhDOS.kernel: $(OBJS) $(ARCHDIR)/linker.ld

@@ -1,11 +1,9 @@
-# Declare constants for the multiboot header.
 .set ALIGN,    1<<0             # align loaded modules on page boundaries
 .set MEMINFO,  1<<1             # provide memory map
-.set FLAGS,    ALIGN | MEMINFO  # this is the Multiboot 'flag' field
+.set FLAGS,    ALIGN | MEMINFO
 .set MAGIC,    0x1BADB002       # 'magic number' lets bootloader find the header
-.set CHECKSUM, -(MAGIC + FLAGS) # checksum of above, to prove we are multiboot
+.set CHECKSUM, -(MAGIC + FLAGS)
 
-# Declare a header as in the Multiboot Standard.
 .section .multiboot
 .align 4
 .long MAGIC
@@ -19,7 +17,6 @@ stack_bottom:
 .skip 16384 # 16 KiB
 stack_top:
 
-# The kernel entry point.
 .section .text
 .global _start
 .type _start, @function
@@ -29,12 +26,10 @@ _start:
 	# Call the global constructors.
 	call _init
 
-	# Transfer control to the main kernel.
 	# Pass multiboot info (ebx contains multiboot_info pointer from GRUB)
 	pushl %ebx
 	call kernel_main
 
-	# Hang if kernel_main unexpectedly returns.
 	cli
 1:	hlt
 	jmp 1b

@@ -1,12 +1,12 @@
-#include <kernel/gdt.h>  /* Include the header to use the selector macros */
+#include <kernel/gdt.h>
 
 .section .text
-.global gdt_flush        /* Makes gdt_flush visible to C */
+.global gdt_flush
 .type gdt_flush, @function
 
 gdt_flush:
-    movl 4(%esp), %eax      /* Get the GDT pointer from the stack */
-    lgdt (%eax)             /* Load the GDT */
+    movl 4(%esp), %eax
+    lgdt (%eax)
 
     /* Reload all data segment registers with the Kernel Data Segment selector */
     movw $KERNEL_DATA_SEGMENT, %ax
@@ -17,7 +17,6 @@ gdt_flush:
     movw %ax, %ss
 
     /* Perform a far jump to reload the CS register */
-    /* This jumps to the Kernel Code Segment selector */
     jmp $KERNEL_CODE_SEGMENT, $.flush_cs
 
 .flush_cs:

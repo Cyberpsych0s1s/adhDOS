@@ -4,41 +4,38 @@
 #ifndef __ASSEMBLER__
 #include <stdint.h>
 
-// IDT entry structure
 struct idt_entry {
     uint16_t base_low;      // Lower 16 bits of handler address
     uint16_t selector;      // Kernel segment selector
-    uint8_t  always0;       // Always zero
+    uint8_t  always0;
     uint8_t  flags;         // Flags (gate type, DPL, P)
     uint16_t base_high;     // Upper 16 bits of handler address
 } __attribute__((packed));
 
-// IDT pointer structure
 struct idt_ptr {
     uint16_t limit;
     uint32_t base;
 } __attribute__((packed));
 
 // IDT flags
-#define IDT_FLAG_PRESENT     0x80   // Present bit
+#define IDT_FLAG_PRESENT     0x80
 #define IDT_FLAG_RING0       0x00   // Ring 0 (kernel)
 #define IDT_FLAG_RING3       0x60   // Ring 3 (user)
-#define IDT_FLAG_GATE_TASK   0x05   // Task gate
-#define IDT_FLAG_GATE_16INT  0x06   // 16-bit interrupt gate
-#define IDT_FLAG_GATE_16TRAP 0x07   // 16-bit trap gate
-#define IDT_FLAG_GATE_32INT  0x0E   // 32-bit interrupt gate
-#define IDT_FLAG_GATE_32TRAP 0x0F   // 32-bit trap gate
+#define IDT_FLAG_GATE_TASK   0x05
+#define IDT_FLAG_GATE_16INT  0x06
+#define IDT_FLAG_GATE_16TRAP 0x07
+#define IDT_FLAG_GATE_32INT  0x0E
+#define IDT_FLAG_GATE_32TRAP 0x0F
 
 // Common flag combinations
 #define IDT_INT_GATE_32  (IDT_FLAG_PRESENT | IDT_FLAG_RING0 | IDT_FLAG_GATE_32INT)
 #define IDT_TRAP_GATE_32 (IDT_FLAG_PRESENT | IDT_FLAG_RING0 | IDT_FLAG_GATE_32TRAP)
 #define IDT_INT_GATE_USER (IDT_FLAG_PRESENT | IDT_FLAG_RING3 | IDT_FLAG_GATE_32INT)
 
-// Functions
 void idt_init(void);
 void idt_set_gate(uint8_t num, uint32_t base, uint16_t selector, uint8_t flags);
 
-// Exception handlers (declared in isr.c)
+// CPU exception stubs in idt_asm.S
 extern void isr0(void);   // Division By Zero
 extern void isr1(void);   // Debug
 extern void isr2(void);   // Non Maskable Interrupt
@@ -75,7 +72,7 @@ extern void isr31(void);  // Reserved
 // Software interrupts
 extern void isr128(void); // INT 0x80 - System call / Yield
 
-// IRQ handlers (hardware interrupts - declared in isr.c)
+// Hardware interrupt stubs in idt_asm.S
 extern void irq0(void);   // Timer
 extern void irq1(void);   // Keyboard
 extern void irq2(void);   // Cascade

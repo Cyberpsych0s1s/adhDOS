@@ -143,25 +143,22 @@ void pmm_free_pages(uint32_t addr, uint8_t order) {
   while (order < MAX_ORDER) {
     uint32_t buddy_addr = get_buddy_addr(addr, order);
 
-    // Check bounds
     if (buddy_addr < memory_start || buddy_addr >= memory_end) {
       break;
     }
 
-    // Check if buddy is free in bitmap
     if (!is_block_free(buddy_addr, order)) {
       break;
     }
 
-    // Remove buddy from free list (it should be there if bitmap says it's free)
+    // A free bitmap entry implies membership in the matching free list.
     free_block_t *buddy_block = (free_block_t*)buddy_addr;
     remove_from_free_list(buddy_block, order);
 
-    // Mark both blocks as allocated in current order
+    // Neither child remains available independently after merging.
     set_block_allocated(addr, order);
     set_block_allocated(buddy_addr, order);
 
-    // Coalesce into larger block
     if (addr > buddy_addr) {
       addr = buddy_addr;
     }
@@ -169,7 +166,6 @@ void pmm_free_pages(uint32_t addr, uint8_t order) {
     order++;
   }
 
-  // Mark the final coalesced block as free and add to free list
   set_block_free(addr, order);
   add_to_free_list(addr, order);
 }
@@ -226,27 +222,24 @@ void memory_init(multiboot_info_t *mboot_info) {
 
   total_pages = (memory_end - memory_start) / PAGE_SIZE;
     
-  // Calculate bitmap sizes for each order and allocate them
   uint32_t total_bitmap_size = 0;
   for (uint8_t order = 0; order <= MAX_ORDER; order++) {
-    uint32_t blocks_at_order = total_pages >> order; // Divide by 2^order
-    bitmap_sizes[order] = (blocks_at_order + 7) / 8;  // Bits to bytes
+    uint32_t blocks_at_order = total_pages >> order;
+    bitmap_sizes[order] = (blocks_at_order + 7) / 8;
     total_bitmap_size += PAGE_ALIGN(bitmap_sizes[order]);
   }
 
   printf("Total bitmap size needed: %d bytes\n", total_bitmap_size);
 
-  // Allocate space for all bitmaps
   uint8_t *bitmap_start = (uint8_t*)memory_start;
   memory_start += total_bitmap_size;
 
-  // Set up individual bitmap pointers
   uint32_t bitmap_offset = 0;
   for (uint8_t order = 0; order <= MAX_ORDER; order++) {
     allocation_bitmaps[order] = bitmap_start + bitmap_offset;
     bitmap_offset += PAGE_ALIGN(bitmap_sizes[order]);
 
-    // Initialize all blocks as allocated (we'll free them later)
+    // Start reserved and release only usable pages from the boot memory map.
     memset(allocation_bitmaps[order], 0xFF, bitmap_sizes[order]);
 
     printf("Order %d: %d blocks, bitmap size %d bytes at %p\n", 
@@ -305,7 +298,6 @@ void memory_init(multiboot_info_t *mboot_info) {
     mmap = (multiboot_mmap_entry_t*)((uint32_t)mmap + mmap->size + sizeof(mmap->size));
   }
 
-  // Initialize slab allocator
   slab_init();
 }
 
@@ -336,21 +328,19 @@ static cache_t *caches[16];
 static int cache_count = 0;
 static alloc_header_t *allocation_list = NULL;
 
-// Standard cache sizes (removed 4096 since objects this large can't fit in page with slab header)
+// Each slab must fit both its header and at least one object in a page.
 static size_t cache_sizes[] = {8, 16, 32, 64, 96, 128, 192, 256, 512, 1024, 2048, 0};
 
 void slab_init(void) {
   cache_count = 0;
   allocation_list = NULL;
 
-  // Create standard caches
   for (int i = 0; cache_sizes[i] != 0; i++) {
     char name[32];
     size_t size = cache_sizes[i];
 
     strcpy(name, "kmalloc-");
 
-    // Generate proper cache names based on size
     if (size < 10) {
       name[8] = '0' + (char)size;
       name[9] = '\0';
@@ -364,7 +354,6 @@ void slab_init(void) {
       name[10] = '0' + (char)(size % 10);
       name[11] = '\0';
     } else {
-      // For sizes >= 1000, use size in KB with 'k' suffix
       size_t kb = size / 1024;
       name[8] = '0' + (char)kb;
       name[9] = 'k';
@@ -381,11 +370,9 @@ void slab_init(void) {
 }
 
 cache_t *cache_create(const char *name, size_t object_size) {
-  // Reject zero-sized objects
   if (object_size == 0) return NULL;
 
-  // Ensure there's room for at least one object plus slab header
-  // Use effective object size (minimum sizeof(void*) for free list pointers)
+  // A free object stores the link to the next free slot.
   size_t effective_object_size = object_size < sizeof(void*) ? sizeof(void*) : object_size;
   if (sizeof(slab_t) + effective_object_size > PAGE_SIZE) return NULL;
 
@@ -394,7 +381,6 @@ cache_t *cache_create(const char *name, size_t object_size) {
 
   memset(cache, 0, sizeof(cache_t));
   cache->object_size = object_size;
-  // Calculate objects per slab using effective object size
   cache->objects_per_slab = (PAGE_SIZE - sizeof(slab_t)) / effective_object_size;
   strncpy(cache->name, name, sizeof(cache->name) - 1);
 
@@ -412,21 +398,19 @@ static slab_t *slab_create(cache_t *cache) {
   slab->magic = MAGIC_ALLOC;
   slab->total_count = cache->objects_per_slab;
   slab->free_count = cache->objects_per_slab;
-  slab->cache = cache;  // Store back-pointer to cache for kfree()
+  slab->cache = cache;
   slab->next = NULL;
   slab->prev = NULL;
 
-  // Set up free list within the slab
+  // Free slots form an intrusive list inside the slab.
   char *obj_start = (char*)slab + sizeof(slab_t);
   slab->free_list = obj_start;
 
-  // Chain all objects together using effective object size for spacing
   size_t effective_object_size = cache->object_size < sizeof(void*) ? sizeof(void*) : cache->object_size;
   for (size_t i = 0; i < cache->objects_per_slab - 1; i++) {
     void **current = (void**)(obj_start + i * effective_object_size);
     *current = obj_start + (i + 1) * effective_object_size;
   }
-  // Last object points to NULL
   void **last = (void**)(obj_start + (cache->objects_per_slab - 1) * effective_object_size);
   *last = NULL;
 
@@ -447,7 +431,6 @@ void *cache_alloc(cache_t *cache) {
 
   slab_t *slab = cache->partial_slabs;
 
-  // No partial slabs, try to get from empty slabs
   if (!slab) {
     slab = cache->empty_slabs;
     if (slab) {
@@ -463,7 +446,6 @@ void *cache_alloc(cache_t *cache) {
     }
   }
 
-  // Still no slab, create new one
   if (!slab) {
     slab = slab_create(cache);
     if (!slab) return NULL;
@@ -473,7 +455,6 @@ void *cache_alloc(cache_t *cache) {
     cache->partial_slabs = slab;
   }
 
-  // Allocate object from slab
   void *obj = slab->free_list;
   if (!obj) return NULL;
 
@@ -483,12 +464,10 @@ void *cache_alloc(cache_t *cache) {
 
   // If slab is now full, move to full list
   if (slab->free_count == 0) {
-    // Remove from partial list
     if (slab->next) slab->next->prev = slab->prev;
     if (slab->prev) slab->prev->next = slab->next;
     else cache->partial_slabs = slab->next;
 
-    // Add to full list
     slab->next = cache->full_slabs;
     slab->prev = NULL;
     if (cache->full_slabs) cache->full_slabs->prev = slab;
@@ -505,7 +484,6 @@ void *cache_alloc(cache_t *cache) {
 void cache_free(cache_t *cache, void *ptr) {
   if (!cache || !ptr) return;
 
-  // Find which slab contains this pointer
   uint32_t page_addr = (uint32_t)ptr & ~(PAGE_SIZE - 1);
   slab_t *slab = (slab_t*)page_addr;
 
@@ -514,7 +492,6 @@ void cache_free(cache_t *cache, void *ptr) {
     return;
   }
 
-  // Validate pointer is within slab bounds
   char *slab_start = (char*)slab + sizeof(slab_t);
   size_t effective_object_size = cache->object_size < sizeof(void*) ? sizeof(void*) : cache->object_size;
   char *slab_end = slab_start + (cache->objects_per_slab * effective_object_size);
@@ -525,7 +502,6 @@ void cache_free(cache_t *cache, void *ptr) {
     return;
   }
 
-  // Validate pointer alignment
   uint32_t offset = (char*)ptr - slab_start;
   if (offset % effective_object_size != 0) {
     printf("ERROR: Misaligned pointer %p in cache '%s' (offset=%d, obj_size=%zu)\n",
@@ -535,7 +511,6 @@ void cache_free(cache_t *cache, void *ptr) {
 
   bool was_full = (slab->free_count == 0);
 
-  // Add object back to free list
   *(void**)ptr = slab->free_list;
   slab->free_list = ptr;
   slab->free_count++;
@@ -549,12 +524,10 @@ void cache_free(cache_t *cache, void *ptr) {
 
   // If slab was full, move to partial list
   if (was_full) {
-    // Remove from full list
     if (slab->next) slab->next->prev = slab->prev;
     if (slab->prev) slab->prev->next = slab->next;
     else cache->full_slabs = slab->next;
 
-    // Add to partial list
     slab->next = cache->partial_slabs;
     slab->prev = NULL;
     if (cache->partial_slabs) cache->partial_slabs->prev = slab;
@@ -606,19 +579,16 @@ void *kmalloc(size_t size) {
   void *ptr;
   cache_t *cache = NULL;
 
-  // Try slab allocator for small objects (up to our largest cache size)
   if (total_size <= 2048) {
     cache = find_cache(total_size);
     if (cache) {
       ptr = cache_alloc(cache);
     } else {
-      // No suitable cache found, use buddy allocator
       uint8_t order = get_order(total_size);
       uint32_t addr = pmm_alloc_pages(order);
       ptr = (addr != 0) ? (void*)addr : NULL;
     }
   } else {
-    // Use buddy allocator for large objects (> 2048 bytes)
     uint8_t order = get_order(total_size);
     uint32_t addr = pmm_alloc_pages(order);
     ptr = (addr != 0) ? (void*)addr : NULL;
@@ -696,12 +666,10 @@ void kfree(void *ptr) {
     return;
   }
 
-  // Remove from allocation list
   if (header->next) header->next->prev = header->prev;
   if (header->prev) header->prev->next = header->next;
   else allocation_list = header->next;
 
-  // Poison the allocation
   memset(ptr, POISON_BYTE, header->size);
   header->magic = MAGIC_FREE;
 
@@ -716,11 +684,8 @@ void kfree(void *ptr) {
   // Without debug info, determine allocation type from alignment
   uint32_t addr = (uint32_t)ptr;
   if ((addr & (PAGE_SIZE - 1)) != 0) {
-    // Not page-aligned - must be a slab object
-    // Find the slab by masking address to page boundary
     slab_t *slab = (slab_t*)(addr & ~(PAGE_SIZE - 1));
 
-    // Verify slab is valid and has cache back-pointer
     if (slab->magic == MAGIC_ALLOC && slab->cache) {
       cache_free(slab->cache, ptr);
     } else {
@@ -728,9 +693,7 @@ void kfree(void *ptr) {
              ptr, slab->magic);
     }
   } else {
-    // Page-aligned - from buddy allocator
-    // Note: We don't know the order, so we assume order 0 (single page)
-    // This is a limitation of non-debug mode
+    // Without order metadata, multi-page allocations only release their first page.
     pmm_free_pages(addr, 0);
   }
   #endif
@@ -821,12 +784,10 @@ void memory_print_leaks(void) {
     #endif
 }
 
-// Comprehensive memory allocator test suite
 bool memory_run_tests(void) {
     printf("=== Memory Allocator Test Suite ===\n");
     bool all_passed = true;
     
-    // Test 1: Basic allocation/deallocation
     printf("Test 1: Basic allocation/deallocation... ");
     void *ptr1 = kmalloc(64);
     void *ptr2 = kmalloc(128);
@@ -842,10 +803,9 @@ bool memory_run_tests(void) {
         printf("PASS\n");
     }
     
-    // Test 2: Size rounding
     printf("Test 2: Size rounding... ");
-    void *ptr_small = kmalloc(1);   // Should use 8-byte cache
-    void *ptr_odd = kmalloc(100);   // Should use 128-byte cache
+    void *ptr_small = kmalloc(1);
+    void *ptr_odd = kmalloc(100);
     
     if (!ptr_small || !ptr_odd) {
         printf("FAIL - allocation returned NULL\n");
@@ -856,9 +816,8 @@ bool memory_run_tests(void) {
         printf("PASS\n");
     }
     
-    // Test 3: Large allocation (buddy allocator)
     printf("Test 3: Large allocation... ");
-    void *large_ptr = kmalloc(8192);  // Should use buddy allocator
+    void *large_ptr = kmalloc(8192);
     
     if (!large_ptr) {
         printf("FAIL - large allocation returned NULL\n");
@@ -868,7 +827,6 @@ bool memory_run_tests(void) {
         printf("PASS\n");
     }
     
-    // Test 4: Zero-sized allocation
     printf("Test 4: Zero-sized allocation... ");
     void *zero_ptr = kmalloc(0);
     
@@ -879,7 +837,6 @@ bool memory_run_tests(void) {
         printf("PASS\n");
     }
     
-    // Test 5: kcalloc (zeroed memory)
     printf("Test 5: kcalloc (zeroed memory)... ");
     uint32_t *arr = (uint32_t*)kcalloc(10, sizeof(uint32_t));
     bool all_zero = true;
@@ -904,7 +861,6 @@ bool memory_run_tests(void) {
         kfree(arr);
     }
     
-    // Test 6: krealloc
     printf("Test 6: krealloc... ");
     void *realloc_ptr = kmalloc(32);
     
@@ -912,17 +868,14 @@ bool memory_run_tests(void) {
         printf("FAIL - initial allocation failed\n");
         all_passed = false;
     } else {
-        // Fill with pattern
         memset(realloc_ptr, 0x42, 32);
         
-        // Expand
         realloc_ptr = krealloc(realloc_ptr, 64);
         
         if (!realloc_ptr) {
             printf("FAIL - krealloc returned NULL\n");
             all_passed = false;
         } else {
-            // Check if data was preserved
             bool data_preserved = true;
             uint8_t *bytes = (uint8_t*)realloc_ptr;
             for (int i = 0; i < 32; i++) {
@@ -942,21 +895,18 @@ bool memory_run_tests(void) {
         }
     }
     
-    // Test 7: Stress test - many small allocations
     printf("Test 7: Stress test (1000 small allocations)... ");
     void *ptrs[1000] = {0};
     bool stress_passed = true;
     
-    // Allocate
     for (int i = 0; i < 1000; i++) {
-        ptrs[i] = kmalloc(32 + (i % 64));  // Varying sizes
+        ptrs[i] = kmalloc(32 + (i % 64));
         if (!ptrs[i]) {
             stress_passed = false;
             break;
         }
     }
     
-    // Free in reverse order
     for (int i = 999; i >= 0; i--) {
         if (ptrs[i]) {
             kfree(ptrs[i]);
@@ -970,11 +920,9 @@ bool memory_run_tests(void) {
         printf("PASS\n");
     }
     
-    // Test 8: Fragment and coalesce test
     printf("Test 8: Fragmentation/coalescing... ");
     void *frag_ptrs[10] = {0};
     
-    // Allocate 10 consecutive pages
     for (int i = 0; i < 10; i++) {
         frag_ptrs[i] = kmalloc(4096);
         if (!frag_ptrs[i]) {
@@ -984,13 +932,11 @@ bool memory_run_tests(void) {
         }
     }
     
-    // Free every other page
     for (int i = 0; i < 10; i += 2) {
         kfree(frag_ptrs[i]);
         frag_ptrs[i] = NULL;
     }
     
-    // Try to allocate a large block - should work due to coalescing
     void *large_block = kmalloc(8192);
     if (!large_block) {
         printf("FAIL - couldn't allocate large block (coalescing issue?)\n");
@@ -1001,26 +947,22 @@ bool memory_run_tests(void) {
     }
     
 cleanup_frag:
-    // Clean up remaining pointers
     for (int i = 0; i < 10; i++) {
         if (frag_ptrs[i]) {
             kfree(frag_ptrs[i]);
         }
     }
     
-    // Test 9: Slab allocator - small size testing
     printf("Test 9: Slab allocator small sizes (8-96 bytes)... ");
     bool slab_test_passed = true;
     void *slab_ptrs[6] = {0};
     
-    // Test various small sizes that should use slab allocator
     size_t test_sizes[] = {8, 16, 24, 32, 48, 64, 80, 96};
     size_t num_sizes = sizeof(test_sizes) / sizeof(test_sizes[0]);
     
     for (size_t s = 0; s < num_sizes; s++) {
         size_t size = test_sizes[s];
         
-        // Allocate multiple objects of each size
         for (int i = 0; i < 6; i++) {
             slab_ptrs[i] = kmalloc(size);
             if (!slab_ptrs[i]) {
@@ -1029,11 +971,9 @@ cleanup_frag:
                 goto cleanup_slab;
             }
             
-            // Write pattern to verify no corruption
             memset(slab_ptrs[i], 0x33 + i, size);
         }
         
-        // Verify data integrity
         for (int i = 0; i < 6; i++) {
             uint8_t *bytes = (uint8_t*)slab_ptrs[i];
             for (size_t j = 0; j < size; j++) {
@@ -1045,7 +985,6 @@ cleanup_frag:
             }
         }
         
-        // Free them
         for (int i = 0; i < 6; i++) {
             kfree(slab_ptrs[i]);
             slab_ptrs[i] = NULL;
@@ -1057,18 +996,15 @@ cleanup_frag:
     }
     
 cleanup_slab:
-    // Clean up any remaining slab test pointers
     for (int i = 0; i < 6; i++) {
         if (slab_ptrs[i]) {
             kfree(slab_ptrs[i]);
         }
     }
     
-    // Test 10: Slab allocator object reuse
     printf("Test 10: Slab object reuse... ");
     bool reuse_test_passed = true;
     
-    // Allocate and free the same size multiple times to test reuse
     void *first_ptr = kmalloc(32);
     void *second_ptr = kmalloc(32);
     void *third_ptr = kmalloc(32);
@@ -1077,14 +1013,13 @@ cleanup_slab:
         printf("FAIL - initial allocations failed\n");
         reuse_test_passed = false;
     } else {
-        kfree(second_ptr);  // Free middle one
+        kfree(second_ptr);
         
-        void *reuse_ptr = kmalloc(32);  // Should reuse the freed slot
+        void *reuse_ptr = kmalloc(32);
         if (!reuse_ptr) {
             printf("FAIL - reuse allocation failed\n");
             reuse_test_passed = false;
         } else {
-            // Test that we can write to reused memory
             memset(reuse_ptr, 0x55, 32);
             
             kfree(reuse_ptr);
@@ -1099,28 +1034,24 @@ cleanup_slab:
         all_passed = false;
     }
     
-    // Test 11: Cache efficiency test
     printf("Test 11: Cache efficiency test... ");
     bool efficiency_passed = true;
     void *cache_ptrs[100] = {0};
     
-    // Allocate many small objects to fill up slabs
     for (int i = 0; i < 100; i++) {
-        cache_ptrs[i] = kmalloc(16);  // Use 16-byte cache
+        cache_ptrs[i] = kmalloc(16);
         if (!cache_ptrs[i]) {
             printf("FAIL - allocation %d failed\n", i);
             efficiency_passed = false;
             break;
         }
         
-        // Write unique pattern
         uint16_t *data = (uint16_t*)cache_ptrs[i];
         for (int j = 0; j < 8; j++) {
             data[j] = (uint16_t)(i * 8 + j);
         }
     }
     
-    // Verify all data is intact
     if (efficiency_passed) {
         for (int i = 0; i < 100; i++) {
             uint16_t *data = (uint16_t*)cache_ptrs[i];
@@ -1135,13 +1066,11 @@ cleanup_slab:
         }
     }
     
-    // Free every other allocation to create fragmentation
     for (int i = 0; i < 100; i += 2) {
         kfree(cache_ptrs[i]);
         cache_ptrs[i] = NULL;
     }
     
-    // Try to allocate more - should reuse freed slots
     for (int i = 0; i < 50 && efficiency_passed; i++) {
         void *new_ptr = kmalloc(16);
         if (!new_ptr) {
@@ -1152,7 +1081,6 @@ cleanup_slab:
         }
     }
     
-    // Clean up remaining allocations
     for (int i = 1; i < 100; i += 2) {
         if (cache_ptrs[i]) {
             kfree(cache_ptrs[i]);

@@ -85,9 +85,7 @@ task_t *process_create(const char *name, void (*entry_point)(void),
     return NULL;
   }
 
-  // Set up the initial context on the stack
-  // The interrupt stub pops from Low -> High Address:
-  // 1. DS, 2. POPA (EDI...EAX), 3. Int/Err (discarded), 4. IRET (EIP, CS, EFLAGS)
+  // Construct the frame in reverse order for the interrupt return stub.
   uint32_t *stack =
       (uint32_t *)((char *)task->kernel_stack + KERNEL_STACK_SIZE);
 
@@ -129,7 +127,6 @@ task_t *process_create(const char *name, void (*entry_point)(void),
 
   task->context.esp = (uint32_t)stack;
 
-  // Context fields initialized for safety/logging
   task->context.ebp = 0;
   task->context.eip = (uint32_t)entry_point;
   task->context.eflags = 0x202;
@@ -325,7 +322,6 @@ task_t *process_get_by_pid(int pid) {
   return NULL;
 }
 
-// Reaper.... Awww Man!
 void reaper_task(void) {
   while (1) {
     // Keep the scan and transition to sleep atomic with respect to exit.

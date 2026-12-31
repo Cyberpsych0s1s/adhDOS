@@ -1,9 +1,3 @@
-/* What is TTY?
- * TTY essentially just refers to the
- * entire subsystem that handles
- * text-based input and output.
- */
-
 #ifndef _KERNEL_TTY_H
 #define _KERNEL_TTY_H
 

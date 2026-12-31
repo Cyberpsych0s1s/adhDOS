@@ -34,7 +34,7 @@ struct cpu_context {
     uint32_t esi, edi;
     uint32_t ebp, esp;
     uint32_t eip, eflags;
-    // NOTE: CR3 removed - always loaded from task->mm->physical_addr to avoid sync issues
+    // Load CR3 from the address space to keep a single source of truth.
     uint16_t cs, ds, ss, es, fs, gs;
 } __attribute__((packed));
 

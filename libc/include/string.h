@@ -2,7 +2,7 @@
 #define _STRING_H
 
 #include <stddef.h>
-#include <sys/cdefs.h> // The tutorial uses this for managing C/C++ compatibility.
+#include <sys/cdefs.h>
 
 #ifdef __cplusplus
 extern "C"

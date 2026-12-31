@@ -2,6 +2,7 @@
 #include <kernel/process.h>
 #include <kernel/gdt.h>
 #include <kernel/serial.h>
+#include <kernel/irq.h>
 #include <stdint.h>
 #include <stdio.h>
 
@@ -15,14 +16,6 @@ volatile task_t *next_task_ptr = NULL;
 
 extern task_t *idle_process;
 extern uint32_t timer_get_ticks(void);
-
-static inline void irq_save_disable(uint32_t *flags) {
-    asm volatile("pushf; cli; pop %0" : "=r"(*flags) :: "memory");
-}
-
-static inline void irq_restore(uint32_t flags) {
-    asm volatile("push %0; popf" :: "r"(flags) : "memory", "cc");
-}
 
 static void _enqueue_locked(task_t *task, int level) {
     task->queue_level = level;

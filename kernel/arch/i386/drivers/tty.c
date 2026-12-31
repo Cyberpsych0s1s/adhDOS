@@ -29,7 +29,6 @@ void terminal_initialize(void) {
 }
 
 void terminal_scroll(void) {
-  // Move all lines up by one
   for (size_t y = 0; y < VGAHEIGHT - 1; y++) {
     for (size_t x = 0; x < VGAWIDTH; x++) {
       const size_t dst_index = y * VGAWIDTH + x;
@@ -38,7 +37,6 @@ void terminal_scroll(void) {
     }
   }
 
-  // Clear the last line
   for (size_t x = 0; x < VGAWIDTH; x++) {
     const size_t index = (VGAHEIGHT - 1) * VGAWIDTH + x;
     terminal_buffer[index] = vga_entry(' ', terminal_color);
@@ -46,15 +44,15 @@ void terminal_scroll(void) {
 }
 
 void terminal_putchar(char c) {
-  if (c == '\n') { // Newline
+  if (c == '\n') {
     terminal_column = 0;
     if (++terminal_row == VGAHEIGHT) {
       terminal_scroll();
       terminal_row = VGAHEIGHT - 1;
     }
-  } else if (c == '\r') { // Carriage return
+  } else if (c == '\r') {
     terminal_column = 0;
-  } else if (c == '\b') { // Backspace
+  } else if (c == '\b') {
     if (terminal_column > 0) {
       terminal_column--;
     } else if (terminal_row > 0) {
