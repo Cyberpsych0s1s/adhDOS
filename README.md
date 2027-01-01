@@ -4,11 +4,25 @@
 
 *The OS of tomorrow for the people of yesterday.*
 
-Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.
-
-Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur.
+adhDOS is a 32-bit x86 kernel written in C. I'm building it to learn how operating systems and CPUs work. Eventually, I'd like to get it to a point where I'm happy to call it a proper operating system.
 
 <br clear="both">
+
+## Setup
+
+On an x86-64 PC, open a terminal in Ubuntu or Debian. On Windows, use Ubuntu in WSL2 with GUI support.
+
+```bash
+sudo apt update
+sudo apt install -y git build-essential gcc-multilib grub-pc-bin \
+    grub2-common xorriso mtools qemu-system-x86 qemu-system-gui
+
+git clone https://github.com/Cyberpsych0s1s/adhDOS
+cd adhDOS
+make run
+```
+
+`make run` builds adhDOS and opens QEMU. Click inside the QEMU window and type `help` at the `adhSH>` prompt. Type `shutdown` to quit.
 
 ### Artwork
 
