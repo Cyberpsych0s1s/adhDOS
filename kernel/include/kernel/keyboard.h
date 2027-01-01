@@ -39,6 +39,9 @@ typedef struct {
 } keyboard_state_t;
 
 void keyboard_init(void);
+struct task_struct;
+void keyboard_cancel_read(struct task_struct *reader);
+void keyboard_reset_input(void);
 void keyboard_handle_interrupt(void);
 char keyboard_scancode_to_ascii(uint8_t scancode, bool shift);
 void keyboard_set_leds(bool caps, bool num, bool scroll);

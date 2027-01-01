@@ -1,75 +1,46 @@
-#include <kernel/gdt.h>
-#include <kernel/idt.h>
+#include <kernel/arch.h>
 #include <kernel/process.h>
-#include <kernel/syscall.h>
-#include <kernel/tty.h>
-#include <kernel/keyboard.h>
-#include <stdio.h>
+#include <kernel/memory.h>
+#include <errno.h>
 
-static int sys_exit(int status) {
-  process_exit(status);
-  return 0;
+bool arch_user_buffer(const void *buf, size_t count, bool writable) {
+  uintptr_t start = (uintptr_t)buf;
+  if (!count) return true;
+  if (start < USER_BASE || count - 1 > 0xffffffffu - start) return false;
+  address_space_t *mm = process_current()->mm;
+  uint32_t required = PAGE_PRESENT | PAGE_USER | (writable ? PAGE_WRITE : 0);
+  uintptr_t last = PAGE_FRAME(start + count - 1);
+  for (uintptr_t page = PAGE_FRAME(start); ; page += PAGE_SIZE) {
+    uint32_t dir = (*mm->directory)[PAGE_DIR_INDEX(page)];
+    if ((dir & required) != required || (dir & PAGE_SIZE_4MB)) return false;
+    page_table_t *table = (page_table_t *)PAGE_FRAME(dir);
+    if (((*table)[PAGE_TABLE_INDEX(page)] & required) != required) return false;
+    if (page == last) return true;
+  }
 }
 
-static int sys_write(int fd, const char *buf, size_t count) {
-  if (fd == 1 || fd == 2) {
-    for (size_t i = 0; i < count; i++) {
-      terminal_putchar(buf[i]);
+int arch_reboot(void) {
+    // PC keyboard controller reset pulse.
+    for (unsigned i = 0; i < 100000; ++i) {
+      uint8_t status;
+      asm volatile("inb $0x64, %0" : "=a"(status));
+      if (!(status & 2)) {
+        asm volatile("outb %0, $0x64" :: "a"((uint8_t)0xfe));
+        break;
+      }
     }
-    return count;
-  }
-  return -1;
+    return -EIO;
 }
 
-static int sys_read(int fd, char *buf, size_t count) {
-  if (fd != 0)
-    return -1;
-  if (count == 0)
-    return 0;
-  if (buf == NULL)
-    return -1;
-
-  // the stack is (currently) the only writable user mapping
-  uintptr_t ubuf = (uintptr_t)buf;
-  if (ubuf < USER_STACK_BOTTOM || ubuf >= USER_STACK_TOP)
-    return -1;
-  if (count > USER_STACK_TOP - ubuf)
-    return -1;
-
-  size_t bytes_read = 0;
-  char ch = keyboard_read_char();
-  do {
-    buf[bytes_read++] = ch;
-  } while (ch != '\n' && bytes_read < count && keyboard_try_read(&ch));
-  return (int)bytes_read;
+int arch_shutdown(void) {
+    // QEMU i440FX PM1a control register, S5 sleep enable.
+    asm volatile("outw %0, %1" :: "a"((uint16_t)0x2000), "d"((uint16_t)0x604));
+    return -EIO;
 }
 
-int syscall_handler(uint32_t eax, uint32_t ebx, uint32_t ecx, uint32_t edx,
-                     uint32_t esi, uint32_t edi) {
-  (void)esi;
-  (void)edi;
-
-  int ret = -1;
-
-  switch (eax) {
-  case SYSCALL_EXIT:
-    ret = sys_exit((int)ebx);
-    break;
-  case SYSCALL_WRITE:
-    ret = sys_write((int)ebx, (const char *)ecx, (size_t)edx);
-    break;
-  case SYSCALL_READ:
-    ret = sys_read((int)ebx, (char *)ecx, (size_t)edx);
-    break;
-  default:
-    printf("Unknown syscall: %d\n", eax);
-    ret = -1;
-    break;
-  }
-
-  return ret;
+#ifdef ADHDOS_DEBUG
+_Noreturn void arch_debug_fault(void) {
+  asm volatile("ud2");
+  __builtin_unreachable();
 }
-
-void syscall_init(void) {
-  printf("Syscall handler ready (INT 0x80, DPL=3)\n");
-}
+#endif

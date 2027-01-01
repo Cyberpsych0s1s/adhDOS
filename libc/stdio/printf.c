@@ -21,7 +21,7 @@ static int print_int(unsigned int n, int base, int min_width, char pad_char,
   bool is_negative = false;
   if (is_signed && value < 0) {
     is_negative = true;
-    n = (unsigned int)-value;
+    n = 0u - (unsigned int)value;
   }
 
   if (n == 0) {
@@ -54,6 +54,12 @@ static int print_int(unsigned int n, int base, int min_width, char pad_char,
 int printf(const char *restrict format, ...) {
   va_list parameters;
   va_start(parameters, format);
+  int result = vprintf(format, parameters);
+  va_end(parameters);
+  return result;
+}
+
+int vprintf(const char *restrict format, va_list parameters) {
 
   int written = 0;
 
@@ -154,6 +160,5 @@ int printf(const char *restrict format, ...) {
     }
   }
 
-  va_end(parameters);
   return written;
 }

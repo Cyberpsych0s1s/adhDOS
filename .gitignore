@@ -1,5 +1,6 @@
 *.iso
-isodir
-sysroot
+/build/
+# Older builds left staged header copies in nested sysroots.
+sysroot/
 .claude/agents
 compile_commands.json

@@ -3,7 +3,7 @@
 #include <kernel/irq.h>
 #include <kernel/sched.h>
 #include <stdint.h>
-#include <stdio.h>
+#include <kernel/log.h>
 
 #define KEYBOARD_BUFFER_SIZE 256
 
@@ -79,7 +79,7 @@ void keyboard_init(void) {
     keyboard_state.alt_pressed = false;
     keyboard_state.caps_lock_on = false;
     
-    printf("Keyboard driver initialized\n");
+    KINFO("Keyboard driver initialized\n");
 }
 
 char keyboard_scancode_to_ascii(uint8_t scancode, bool shift) {
@@ -172,19 +172,114 @@ static void keyboard_wake_reader(void) {
     scheduler_enqueue(reader);
 }
 
-static void keyboard_accept_input(char ch) {
-    if (ch == '\b') {
-        if (keyboard_buffer.head == keyboard_buffer.committed)
-            return;
+// Line editing lives here because stdin delivers only committed lines.
+enum { HISTORY_SIZE = 8 };
+static char history[HISTORY_SIZE][KEYBOARD_BUFFER_SIZE];
+static char draft[KEYBOARD_BUFFER_SIZE];
+static unsigned history_next, history_count, history_depth;
+// The terminal's logical output position stays at the end of the line.
+static unsigned suffix;
+
+void keyboard_cancel_read(task_t *reader) {
+    task_t *prev = NULL;
+    for (task_t *p = reader_head; p; p = p->next) {
+        if (p == reader) {
+            if (prev) prev->next = p->next;
+            else reader_head = p->next;
+            if (reader_tail == p) reader_tail = prev;
+            p->next = NULL;
+            break;
+        }
+        prev = p;
+    }
+}
+
+void keyboard_reset_input(void) {
+    keyboard_buffer.head = keyboard_buffer.committed = keyboard_buffer.tail = 0;
+    history_depth = suffix = 0;
+}
+
+static unsigned line_length(void) {
+    return (keyboard_buffer.head + KEYBOARD_BUFFER_SIZE - keyboard_buffer.committed)
+           % KEYBOARD_BUFFER_SIZE;
+}
+
+static void move_cursor(uint8_t key) {
+    if (key == 0x4b && suffix < line_length()) suffix++;
+    if (key == 0x4d && suffix) suffix--;
+    terminal_cursor(suffix);
+}
+
+static void copy_line(char *dest) {
+    for (unsigned i = keyboard_buffer.committed; i != keyboard_buffer.head;
+         i = (i + 1) % KEYBOARD_BUFFER_SIZE)
+        *dest++ = keyboard_buffer.data[i];
+    *dest = '\0';
+}
+
+static void recall_line(bool older) {
+    if (older) {
+        if (history_depth == history_count) return;
+        if (!history_depth) copy_line(draft);
+        history_depth++;
+    } else {
+        if (!history_depth) return;
+        history_depth--;
+    }
+    unsigned slot = (history_next + HISTORY_SIZE - history_depth) % HISTORY_SIZE;
+    const char *line = history_depth ? history[slot] : draft;
+    while (keyboard_buffer.head != keyboard_buffer.committed) {
         keyboard_buffer.head = (keyboard_buffer.head + KEYBOARD_BUFFER_SIZE - 1)
                                % KEYBOARD_BUFFER_SIZE;
-    } else if (!keyboard_buffer_push(ch)) {
+        terminal_putchar('\b');
+    }
+    while (*line && keyboard_buffer_push(*line))
+        terminal_putchar(*line++);
+    suffix = 0;
+    terminal_cursor(0);
+}
+
+static void keyboard_accept_input(char ch) {
+    if (ch == '\n') {
+        if ((keyboard_buffer.head + 1) % KEYBOARD_BUFFER_SIZE == keyboard_buffer.tail)
+            return;
+        if (keyboard_buffer.head != keyboard_buffer.committed) {
+            copy_line(history[history_next]);
+            history_next = (history_next + 1) % HISTORY_SIZE;
+            if (history_count < HISTORY_SIZE) history_count++;
+        }
+        history_depth = 0;
+        keyboard_buffer_push(ch);
+        terminal_putchar(ch);
+        suffix = 0;
+        terminal_cursor(0);
+        keyboard_wake_reader();
         return;
     }
 
-    terminal_putchar(ch);
-    if (ch == '\n')
-        keyboard_wake_reader();
+    if (ch == '\b' && suffix == line_length()) return;
+    if (ch != '\b' && (keyboard_buffer.head + 2) % KEYBOARD_BUFFER_SIZE == keyboard_buffer.tail)
+        return;
+    // Preserve the suffix across ring wrap, then redraw only the edited span.
+    char tail[KEYBOARD_BUFFER_SIZE];
+    unsigned start = (keyboard_buffer.head + KEYBOARD_BUFFER_SIZE - suffix)
+                     % KEYBOARD_BUFFER_SIZE;
+    for (unsigned i = 0; i < suffix; ++i) {
+        tail[i] = keyboard_buffer.data[(start + i) % KEYBOARD_BUFFER_SIZE];
+        terminal_putchar('\b');
+    }
+    keyboard_buffer.head = start;
+    if (ch == '\b') {
+        keyboard_buffer.head = (start + KEYBOARD_BUFFER_SIZE - 1) % KEYBOARD_BUFFER_SIZE;
+        terminal_putchar(ch);
+    } else if (keyboard_buffer_push(ch)) {
+        terminal_putchar(ch);
+    }
+    for (unsigned i = 0; i < suffix; ++i) {
+        keyboard_buffer_push(tail[i]);
+        terminal_putchar(tail[i]);
+    }
+    terminal_cursor(suffix);
 }
 
 void keyboard_set_leds(bool caps, bool num, bool scroll) {
@@ -200,6 +295,22 @@ void keyboard_set_leds(bool caps, bool num, bool scroll) {
 void keyboard_handle_interrupt(void) {
     uint8_t scancode;
     asm volatile("inb %1, %0" : "=a"(scancode) : "Nd"((uint16_t)KEYBOARD_DATA_PORT));
+    static bool extended;
+    if (scancode == 0xe0) {
+        extended = true;
+        return;
+    }
+    if (extended) {
+        extended = false;
+        if (scancode == 0x4b || scancode == 0x4d) {
+            move_cursor(scancode);
+            return;
+        }
+        if (scancode == 0x48 || scancode == 0x50) {
+            recall_line(scancode == 0x48);
+            return;
+        }
+    }
     
     bool key_released = scancode & SCANCODE_RELEASED;
     if (key_released) {

@@ -1,10 +1,14 @@
 #include <kernel/memory.h>
+#include <kernel/log.h>
+#include <kernel/panic.h>
 #include <kernel/paging.h>
 #include <kernel/multiboot.h>
 #include <stdio.h>
 #include <string.h>
 
 static free_block_t *free_lists[MAX_ORDER + 1];
+// Panic diagnostics must never traverse potentially damaged free lists.
+static uint32_t free_page_count;
 static uint8_t *allocation_bitmaps[MAX_ORDER + 1];
 static uint32_t bitmap_sizes[MAX_ORDER + 1];
 static uint32_t memory_start;
@@ -82,6 +86,7 @@ void set_block_free(uint32_t addr, uint8_t order) {
 }
 
 static void remove_from_free_list(free_block_t *block, uint8_t order) {
+  free_page_count -= 1u << order;
   if (block->prev) {
     block->prev->next = block->next;
   } else {
@@ -94,6 +99,7 @@ static void remove_from_free_list(free_block_t *block, uint8_t order) {
 }
 
 static void add_to_free_list(uint32_t addr, uint8_t order) {
+  free_page_count += 1u << order;
   free_block_t *block = (free_block_t*)addr;
   block->next = free_lists[order];
   block->prev = NULL;
@@ -135,7 +141,7 @@ void pmm_free_pages(uint32_t addr, uint8_t order) {
   if (addr < memory_start || addr >= memory_end) return;
   if (order > MAX_ORDER) return;
   if (!is_address_aligned(addr, order)) {
-    printf("ERROR: Unaligned free addr=0x%x order=%d\n", addr, order);
+    KERROR("Unaligned free addr=0x%x order=%d\n", addr, order);
     return;
   }
 
@@ -193,15 +199,12 @@ static void pmm_init_region(uint32_t start, uint32_t length) {
 }
 
 void memory_init(multiboot_info_t *mboot_info) {
-  printf("Buddy System Memory Manager initialization\n");
+  KDEBUG("Buddy System Memory Manager initialization\n");
 
-  if (!(mboot_info->flags & MULTIBOOT_FLAG_MEM)) {
-    printf("ERROR: No basic memory info available!\n");
-    return;
-  }
+  if (!(mboot_info->flags & MULTIBOOT_FLAG_MEM)) PANIC("Missing basic memory info");
 
-  printf("Lower memory: %dKB\n", mboot_info->mem_lower);
-  printf("Upper memory: %dKB\n", mboot_info->mem_upper);
+  KDEBUG("Lower memory: %dKB\n", mboot_info->mem_lower);
+  KDEBUG("Upper memory: %dKB\n", mboot_info->mem_upper);
 
   uint32_t reserved_end = (uint32_t)&kernel_end;
 #define RESERVE(end) do { if ((uint32_t)(end) > reserved_end) reserved_end = (uint32_t)(end); } while (0)
@@ -220,6 +223,8 @@ void memory_init(multiboot_info_t *mboot_info) {
   uint64_t end = 0x100000ULL + (uint64_t)mboot_info->mem_upper * 1024;
   memory_end = end > USER_BASE ? USER_BASE : PAGE_ALIGN_DOWN((uint32_t)end);
 
+  if (reserved_end >= USER_BASE || memory_start >= memory_end)
+    PANIC("No memory above reserved region");
   total_pages = (memory_end - memory_start) / PAGE_SIZE;
     
   uint32_t total_bitmap_size = 0;
@@ -229,9 +234,11 @@ void memory_init(multiboot_info_t *mboot_info) {
     total_bitmap_size += PAGE_ALIGN(bitmap_sizes[order]);
   }
 
-  printf("Total bitmap size needed: %d bytes\n", total_bitmap_size);
+  KDEBUG("Total bitmap size needed: %d bytes\n", total_bitmap_size);
 
   uint8_t *bitmap_start = (uint8_t*)memory_start;
+  if (total_bitmap_size >= memory_end - memory_start)
+    PANIC("No room for allocation bitmaps");
   memory_start += total_bitmap_size;
 
   uint32_t bitmap_offset = 0;
@@ -242,22 +249,24 @@ void memory_init(multiboot_info_t *mboot_info) {
     // Start reserved and release only usable pages from the boot memory map.
     memset(allocation_bitmaps[order], 0xFF, bitmap_sizes[order]);
 
-    printf("Order %d: %d blocks, bitmap size %d bytes at %p\n", 
+    KDEBUG("Order %d: %d blocks, bitmap size %d bytes at %p\n",
            order, total_pages >> order, bitmap_sizes[order], allocation_bitmaps[order]);
   }
 
+  free_page_count = 0;
   for (int i = 0; i <= MAX_ORDER; i++) {
     free_lists[i] = NULL;
   }
 
-  printf("Memory range: 0x%x - 0x%x\n", memory_start, memory_end);
-  printf("Total bitmap size: %d bytes\n", total_bitmap_size);
+  KDEBUG("Memory range: 0x%x - 0x%x\n", memory_start, memory_end);
+  KDEBUG("Total bitmap size: %d bytes\n", total_bitmap_size);
     
   if (!(mboot_info->flags & MULTIBOOT_FLAG_MMAP)) {
-    printf("No memory map, using basic info\n");
+    KWARN("No memory map, using basic info\n");
     if (memory_end > memory_start) {
       pmm_init_region(memory_start, memory_end - memory_start);
     }
+    slab_init();
     return;
   }
 
@@ -265,9 +274,12 @@ void memory_init(multiboot_info_t *mboot_info) {
   multiboot_mmap_entry_t *mmap_end_ptr = (multiboot_mmap_entry_t*)
       (mboot_info->mmap_addr + mboot_info->mmap_length);
 
-  printf("Memory Map:\n");
+  KDEBUG("Memory Map:\n");
   while (mmap < mmap_end_ptr) {
-    printf("  0x%08x-0x%08x: %s\n",
+    unsigned left = (uintptr_t)mmap_end_ptr - (uintptr_t)mmap;
+    if (left < sizeof(*mmap) || mmap->size < sizeof(*mmap) - 4 || mmap->size > left - 4)
+      PANIC("Malformed boot memory map");
+    KDEBUG("  0x%08x-0x%08x: %s\n",
            (uint32_t)mmap->addr,
            (uint32_t)(mmap->addr + mmap->len - 1),
            (mmap->type == MULTIBOOT_MEMORY_AVAILABLE) ? "Available" : "Reserved");
@@ -308,19 +320,7 @@ uint32_t pmm_get_total_memory(void) {
 }
 
 uint32_t pmm_get_free_memory(void) {
-  uint32_t free_pages = 0;
-
-  for (uint8_t order = 0; order <= MAX_ORDER; order++) {
-    free_block_t *block = free_lists[order];
-    uint32_t pages_per_block = 1 << order;
-
-    while (block) {
-      free_pages += pages_per_block;
-      block = block->next;
-    }
-  }
-
-  return free_pages * PAGE_SIZE;
+  return free_page_count * PAGE_SIZE;
 }
 
 // Slab allocator implementation
@@ -366,7 +366,7 @@ void slab_init(void) {
     }
   }
 
-  printf("Slab allocator initialized with %d caches\n", cache_count);
+  KDEBUG("Slab allocator initialized with %d caches\n", cache_count);
 }
 
 cache_t *cache_create(const char *name, size_t object_size) {
@@ -384,7 +384,7 @@ cache_t *cache_create(const char *name, size_t object_size) {
   cache->objects_per_slab = (PAGE_SIZE - sizeof(slab_t)) / effective_object_size;
   strncpy(cache->name, name, sizeof(cache->name) - 1);
 
-  printf("Created cache '%s' - object_size=%d, objects_per_slab=%d\n", 
+  KDEBUG("Created cache '%s' - object_size=%d, objects_per_slab=%d\n",
          name, (int)object_size, (int)cache->objects_per_slab);
 
   return cache;
@@ -488,7 +488,7 @@ void cache_free(cache_t *cache, void *ptr) {
   slab_t *slab = (slab_t*)page_addr;
 
   if (slab->magic != MAGIC_ALLOC) {
-    printf("ERROR: Invalid slab magic 0x%x in cache_free! ptr=%p\n", slab->magic, ptr);
+    KERROR("Invalid slab magic 0x%x in cache_free! ptr=%p\n", slab->magic, ptr);
     return;
   }
 
@@ -497,14 +497,14 @@ void cache_free(cache_t *cache, void *ptr) {
   char *slab_end = slab_start + (cache->objects_per_slab * effective_object_size);
 
   if ((char*)ptr < slab_start || (char*)ptr >= slab_end) {
-    printf("ERROR: Pointer %p out of slab bounds [%p, %p) for cache '%s'\n", 
+    KERROR("Pointer %p out of slab bounds [%p, %p) for cache '%s'\n",
            ptr, slab_start, slab_end, cache->name);
     return;
   }
 
   uint32_t offset = (char*)ptr - slab_start;
   if (offset % effective_object_size != 0) {
-    printf("ERROR: Misaligned pointer %p in cache '%s' (offset=%d, obj_size=%zu)\n",
+    KERROR("Misaligned pointer %p in cache '%s' (offset=%d, obj_size=%u)\n",
            ptr, cache->name, offset, effective_object_size);
     return;
   }
@@ -637,7 +637,7 @@ void *krealloc(void *ptr, size_t size) {
   #if MEMORY_DEBUG
   alloc_header_t *header = (alloc_header_t*)((char*)ptr - sizeof(alloc_header_t));
   if (header->magic != MAGIC_ALLOC) {
-    printf("ERROR: Invalid magic in krealloc!\n");
+    KERROR("Invalid magic in krealloc!\n");
     return NULL;
   }
 
@@ -662,7 +662,7 @@ void kfree(void *ptr) {
   alloc_header_t *header = (alloc_header_t*)((char*)ptr - sizeof(alloc_header_t));
 
   if (header->magic != MAGIC_ALLOC) {
-    printf("ERROR: Invalid magic in kfree! ptr=%p\n", ptr);
+    KERROR("Invalid magic in kfree! ptr=%p\n", ptr);
     return;
   }
 
@@ -689,7 +689,7 @@ void kfree(void *ptr) {
     if (slab->magic == MAGIC_ALLOC && slab->cache) {
       cache_free(slab->cache, ptr);
     } else {
-      printf("ERROR: Corrupt or invalid slab at %p (magic=0x%x)\n",
+      KERROR("Corrupt or invalid slab at %p (magic=0x%x)\n",
              ptr, slab->magic);
     }
   } else {

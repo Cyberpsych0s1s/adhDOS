@@ -1,4 +1,4 @@
-#include "../asm_offsets.h"
+#include <asm_offsets.h>
 
 .section .text
 
@@ -7,13 +7,29 @@
 
 # ISR STUBS (CPU Exceptions 0-31)
 
+# Synthetic frame for kernel_panic(reason, error, file, line, function).
+.globl kernel_panic
+.type kernel_panic, @function
+kernel_panic:
+    pushfl
+    cli
+    push %cs
+    pushl 8(%esp)            # return address
+    pushl 20(%esp)           # error
+    pushl $32                # PANIC_SOFTWARE, IRQs use a separate stub
+    jmp isr_common_stub
+
 .globl isr_common_stub
 .type isr_common_stub, @function
 isr_common_stub:
     pusha
+    cld
 
     mov %ds, %ax
     push %eax
+    push %es
+    push %fs
+    push %gs
 
     mov $0x10, %ax           # Load kernel data segment
     mov %ax, %ds
@@ -23,7 +39,7 @@ isr_common_stub:
 
     push %esp                # Pass pointer to registers struct
     call isr_handler
-    add $4, %esp
+    add $16, %esp            # argument and diagnostic segment copies
 
     .extern next_task_ptr
     mov (next_task_ptr), %eax
@@ -128,9 +144,13 @@ ISR_NOERRCODE 128
 .type irq_common_stub, @function
 irq_common_stub:
     pusha
+    cld
 
     mov %ds, %ax
     push %eax
+    push %es
+    push %fs
+    push %gs
 
     mov $0x10, %ax           # Load kernel data segment
     mov %ax, %ds
@@ -140,7 +160,7 @@ irq_common_stub:
 
     push %esp                # Pass pointer to registers struct
     call irq_handler
-    add $4, %esp
+    add $16, %esp
 
     .extern next_task_ptr
     mov (next_task_ptr), %eax

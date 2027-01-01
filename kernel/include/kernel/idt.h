@@ -17,10 +17,9 @@ struct idt_ptr {
     uint32_t base;
 } __attribute__((packed));
 
-// IDT flags
 #define IDT_FLAG_PRESENT     0x80
-#define IDT_FLAG_RING0       0x00   // Ring 0 (kernel)
-#define IDT_FLAG_RING3       0x60   // Ring 3 (user)
+#define IDT_FLAG_RING0       0x00
+#define IDT_FLAG_RING3       0x60
 #define IDT_FLAG_GATE_TASK   0x05
 #define IDT_FLAG_GATE_16INT  0x06
 #define IDT_FLAG_GATE_16TRAP 0x07
@@ -89,6 +88,8 @@ extern void irq12(void);  // PS2 Mouse
 extern void irq13(void);  // FPU
 extern void irq14(void);  // Primary ATA
 extern void irq15(void);  // Secondary ATA
+void timer_start_reveal(void);
+uint32_t timer_uptime_seconds(void);
 
 #endif /* __ASSEMBLER__ */
 

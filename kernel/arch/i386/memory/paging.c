@@ -1,6 +1,7 @@
 #include <kernel/memory.h>
 #include <kernel/paging.h>
-#include <stdio.h>
+#include <kernel/log.h>
+#include <kernel/panic.h>
 #include <string.h>
 
 static address_space_t kernel_space;
@@ -47,13 +48,10 @@ static page_table_t *get_page_table(address_space_t *space, uint32_t virtual,
 }
 
 void paging_init(void) {
-  printf("Initializing paging subsystem\n");
+  KINFO("Initializing paging subsystem\n");
 
   uint32_t dir_phys = pmm_alloc_page();
-  if (!dir_phys) {
-    printf("FATAL: Cannot allocate page directory\n");
-    return;
-  }
+  if (!dir_phys) PANIC("Cannot allocate page directory");
 
   kernel_space.directory = (page_directory_t *)dir_phys;
   kernel_space.physical_addr = dir_phys;
@@ -62,7 +60,7 @@ void paging_init(void) {
   
   uint32_t identity_map_end = PAGE_ALIGN(pmm_get_memory_end());
 
-  printf("Identity mapping: 0x00000000 - 0x%08x (%d MB)\n", identity_map_end,
+  KINFO("Identity mapping: 0x00000000 - 0x%08x (%d MB)\n", identity_map_end,
          identity_map_end / (1024 * 1024));
   paging_identity_map(&kernel_space, 0, identity_map_end,
                       PAGE_PRESENT | PAGE_WRITE);
@@ -70,7 +68,7 @@ void paging_init(void) {
   current_space = &kernel_space;
   enable_paging(kernel_space.physical_addr);
 
-  printf("Paging enabled\n");
+  KINFO("Paging enabled\n");
 }
 
 address_space_t *paging_create_address_space(void) {
@@ -188,7 +186,7 @@ void paging_map_range(address_space_t *space, uint32_t virt_start,
   uint32_t end = PAGE_FRAME(virt_start + size + 0xFFF);
 
   while (virt < end) {
-    paging_map_page(space, virt, phys, flags);
+    if (!paging_map_page(space, virt, phys, flags)) PANIC("Cannot map boot memory");
     virt += PAGE_SIZE;
     phys += PAGE_SIZE;
   }
@@ -197,31 +195,4 @@ void paging_map_range(address_space_t *space, uint32_t virt_start,
 void paging_identity_map(address_space_t *space, uint32_t start, uint32_t size,
                          uint32_t flags) {
   paging_map_range(space, start, start, size, flags);
-}
-
-void page_fault_handler(uint32_t error_code, uint32_t faulting_addr) {
-  printf("\n=== PAGE FAULT ===\n");
-  printf("Faulting address: 0x%08x\n", faulting_addr);
-  printf("Error code: 0x%x ", error_code);
-
-  if (!(error_code & 0x1))
-    printf("[Page not present] ");
-  if (error_code & 0x2)
-    printf("[Write] ");
-  else
-    printf("[Read] ");
-  if (error_code & 0x4)
-    printf("[User mode] ");
-  else
-    printf("[Kernel mode] ");
-  if (error_code & 0x8)
-    printf("[Reserved bit] ");
-  if (error_code & 0x10)
-    printf("[Instruction fetch] ");
-
-  printf("\n");
-
-  for (;;) {
-    asm volatile("cli; hlt");
-  }
 }

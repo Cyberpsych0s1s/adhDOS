@@ -23,10 +23,13 @@ stack_top:
 _start:
 	movl $stack_top, %esp
 
-	# Call the global constructors.
+	# Preserve the loader magic across global constructors.
+	movl %eax, %esi
 	call _init
 
 	# Pass multiboot info (ebx contains multiboot_info pointer from GRUB)
+	subl $8, %esp
+	pushl %esi
 	pushl %ebx
 	call kernel_main
 

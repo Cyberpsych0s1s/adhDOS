@@ -1,15 +1,14 @@
-#include <kernel/gdt.h>
-#include <kernel/idt.h>
+#include <kernel/arch.h>
+#include <kernel/boot.h>
+#include <kernel/log.h>
+#include <kernel/panic.h>
+#include <kernel/version.h>
 #include <kernel/keyboard.h>
 #include <kernel/memory.h>
 #include <kernel/multiboot.h>
 #include <kernel/paging.h>
-#include <kernel/pic.h>
 #include <kernel/process.h>
 #include <kernel/sched.h>
-#include <kernel/serial.h>
-#include <kernel/syscall.h>
-#include <kernel/tty.h>
 #include <stdio.h>
 
 #ifdef ADHDOS_SELFTEST
@@ -75,67 +74,43 @@ static bool boot_tests(void) {
 }
 #endif
 
-void kernel_main(multiboot_info_t *mboot_info) {
-  serial_init(COM1, SERIAL_BAUD_115200);
-  serial_set_output_port(COM1);
-
-  gdt_init();
-  idt_init();
-  terminal_initialize();
+void kernel_main(multiboot_info_t *mboot_info, uint32_t magic) {
+  arch_init();
+  if (magic != MULTIBOOT_BOOTLOADER_MAGIC || !mboot_info)
+    PANIC("Invalid Multiboot handoff");
+  if (mboot_info->flags & MULTIBOOT_FLAG_CMDLINE)
+    boot_parse((const char *)mboot_info->cmdline);
+  KINFO("adhDOS v" ADHDOS_VERSION " starting\n");
+  KDEBUG("Startup reveal %s\n", boot_reveal_enabled() ? "on" : "off");
   keyboard_init();
   memory_init(mboot_info);
   paging_init();
 
-  pic_enable_irq(0);
-  pic_enable_irq(1);
+  arch_enable_devices();
 
   // Publish all boot tasks and mappings before allowing a timer switch.
 
-  printf("adhDOS Kernel: Initializing Multitasking...\n");
+  KINFO("adhDOS Kernel: Initializing Multitasking...\n");
 
   scheduler_init();
   process_init();
-  syscall_init();
+
 #ifdef ADHDOS_SELFTEST
-  if (!boot_tests()) {
-    printf("Boot tests FAILED\n");
-    for (;;) asm volatile("cli; hlt");
-  }
+  KASSERT(boot_tests());
   process_create("monitor", test_task_1, 0);
   process_create("doomed", test_task_2, 0);
 #endif
 
-  if ((mboot_info->flags & MULTIBOOT_FLAG_MODS) && mboot_info->mods_count > 0) {
-    multiboot_module_t *mod = (multiboot_module_t *)mboot_info->mods_addr;
-    uint32_t mod_size = mod->mod_end - mod->mod_start;
-    uint32_t mod_pages = (mod_size + PAGE_SIZE - 1) / PAGE_SIZE;
+  if (!(mboot_info->flags & MULTIBOOT_FLAG_MODS) || !mboot_info->mods_count)
+    PANIC("Missing adhSH module");
+  multiboot_module_t *mod = (multiboot_module_t *)mboot_info->mods_addr;
+  KASSERT(mod->mod_end > mod->mod_start);
+  process_start_shell(mod->mod_start, mod->mod_end - mod->mod_start);
 
-    printf("Loading user binary: %d bytes at phys 0x%08x\n", mod_size, mod->mod_start);
-
-    task_t *user_task = process_create_user("hello", USER_CODE_VA, 0);
-    if (user_task) {
-      for (uint32_t i = 0; i < mod_pages; i++) {
-        if (i >= (USER_STACK_BOTTOM - USER_CODE_VA) / PAGE_SIZE ||
-            !paging_map_page(user_task->mm, USER_CODE_VA + i * PAGE_SIZE,
-                             mod->mod_start + i * PAGE_SIZE,
-                             PAGE_PRESENT | PAGE_USER)) {
-          printf("Failed to map user binary\n");
-          scheduler_dequeue(user_task);
-          process_destroy(user_task);
-          user_task = NULL;
-          break;
-        }
-      }
-      if (user_task) printf("User task created: PID %d, entry 0x%08x\n", user_task->pid, USER_CODE_VA);
-    }
-  } else {
-    printf("No multiboot modules found — skipping user task\n");
-  }
-
-  printf("Starting scheduler.\n");
-  asm volatile("sti" ::: "memory");
+  KINFO("Starting scheduler.\n");
+  arch_interrupts(true);
 
   for (;;) {
-    asm volatile("hlt");
+    arch_idle();
   }
 }

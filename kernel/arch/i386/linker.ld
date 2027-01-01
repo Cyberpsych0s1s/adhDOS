@@ -8,7 +8,9 @@ SECTIONS
 	.text BLOCK(4K) : ALIGN(4K)
 	{
 		*(.multiboot)
-		*(.text)
+		kernel_text_start = .;
+		*(.text .text.*)
+		kernel_text_end = .;
 	}
 
 	.rodata BLOCK(4K) : ALIGN(4K)

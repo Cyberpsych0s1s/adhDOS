@@ -1,7 +1,8 @@
 #include <kernel/sched.h>
 #include <kernel/process.h>
-#include <kernel/gdt.h>
-#include <kernel/serial.h>
+#include <kernel/arch.h>
+#include <kernel/log.h>
+#include <kernel/panic.h>
 #include <kernel/irq.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,9 +16,10 @@ static bool scheduler_enabled = false;
 volatile task_t *next_task_ptr = NULL;
 
 extern task_t *idle_process;
-extern uint32_t timer_get_ticks(void);
+
 
 static void _enqueue_locked(task_t *task, int level) {
+    KASSERT((unsigned)level < NUM_QUEUES);
     task->queue_level = level;
     task->next = NULL;
     task->prev = queue_tails[level];
@@ -30,6 +32,9 @@ static void _enqueue_locked(task_t *task, int level) {
 
 static void _dequeue_locked(task_t *task) {
     int level = task->queue_level;
+    KASSERT((unsigned)level < NUM_QUEUES);
+    KASSERT(task->prev || queue_heads[level] == task);
+    KASSERT(task->next || queue_tails[level] == task);
     if (task->prev)
         task->prev->next = task->next;
     else
@@ -48,27 +53,6 @@ static task_t *_pick_next_locked(void) {
             return queue_heads[q];
     }
     return idle_process;
-}
-
-static void _serial_write_int(int n) {
-    char buf[12];
-    int i = 11;
-    buf[i] = '\0';
-    if (n == 0) { buf[--i] = '0'; }
-    while (n > 0) { buf[--i] = '0' + n % 10; n /= 10; }
-    serial_writestring(COM1, buf + i);
-}
-
-static void _log_demotion(int pid, const char *name, int from, int to) {
-    serial_writestring(COM1, "MLFQ: PID ");
-    _serial_write_int(pid);
-    serial_writestring(COM1, " (");
-    serial_writestring(COM1, name);
-    serial_writestring(COM1, ") demoted q");
-    _serial_write_int(from);
-    serial_writestring(COM1, " -> q");
-    _serial_write_int(to);
-    serial_writestring(COM1, "\n");
 }
 
 static void _boost_all_locked(void) {
@@ -133,10 +117,7 @@ void scheduler_tick(void) {
         _boost_all_locked();
 
     task_t *current = process_current();
-    if (!current) {
-        serial_writestring(COM1, "SCHED: No current task!\n");
-        return;
-    }
+    KASSERT(current);
 
 #ifdef ADHDOS_SELFTEST
     if (tick_count % 100 == 0)
@@ -164,7 +145,7 @@ void schedule(bool voluntary) {
         int new_level = prev->queue_level;
         if (!voluntary && new_level < NUM_QUEUES - 1) {
             new_level++;
-            _log_demotion(prev->pid, prev->name, prev->queue_level, new_level);
+            KDEBUG("PID %d (%s) demoted q%d -> q%d\n", prev->pid, prev->name, prev->queue_level, new_level);
         }
         _dequeue_locked(prev);
         if (!voluntary) prev->time_remaining = queue_slices[new_level];
@@ -179,7 +160,7 @@ void schedule(bool voluntary) {
     }
 
     next->stats.exec_start = timer_get_ticks();
-    tss_set_kernel_stack((uint32_t)next->kernel_stack + KERNEL_STACK_SIZE);
+    arch_set_kernel_stack((uint32_t)next->kernel_stack + KERNEL_STACK_SIZE);
 
     if (prev) {
         if (voluntary)

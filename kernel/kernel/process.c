@@ -1,4 +1,8 @@
-#include <kernel/gdt.h>
+#include <kernel/keyboard.h>
+#include <kernel/arch.h>
+#include <kernel/log.h>
+#include <errno.h>
+#include <kernel/panic.h>
 #include <kernel/memory.h>
 #include <kernel/paging.h>
 #include <kernel/process.h>
@@ -22,7 +26,7 @@ void reaper_task(void);
 
 void idle_task(void) {
   while (1) {
-    asm volatile("hlt");
+    arch_idle();
   }
 }
 
@@ -31,18 +35,12 @@ void process_init(void) {
   current_task = NULL;
 
   idle_process = process_create("idle", idle_task, IDLE_PRIORITY);
-  if (!idle_process) {
-    printf("FATAL: Failed to create idle process\n");
-    for (;;)
-      asm volatile("hlt");
-  }
+  if (!idle_process) PANIC("Failed to create idle process");
 
   // Idle is the fallback, never a competitor in the lowest queue.
   scheduler_dequeue(idle_process);
   reaper = process_create("reaper", reaper_task, 10);
-  if (!reaper){
-    printf("WARNING: Failed to create reaper task");
-  }
+  if (!reaper) PANIC("Failed to create reaper");
 
   current_task = idle_process;
 }
@@ -85,53 +83,7 @@ task_t *process_create(const char *name, void (*entry_point)(void),
     return NULL;
   }
 
-  // Construct the frame in reverse order for the interrupt return stub.
-  uint32_t *stack =
-      (uint32_t *)((char *)task->kernel_stack + KERNEL_STACK_SIZE);
-
-  // 1. IRET Frame
-  stack--;
-  *stack = 0x202; // EFLAGS (Interrupts Enabled, Reserved bit 1 set)
-  stack--;
-  *stack = 0x08;  // CS (Kernel Code Segment)
-  stack--;
-  *stack = (uint32_t)entry_point; // EIP (Entry Point)
-
-  // 2. Interrupt cleanup (popped by "add $8, %esp")
-  stack--;
-  *stack = 0; // Error Code
-  stack--;
-  *stack = 0; // Interrupt Number
-
-  // 3. General Purpose Registers (POPA)
-  stack--;
-  *stack = 0; // EAX
-  stack--;
-  *stack = 0; // ECX
-  stack--;
-  *stack = 0; // EDX
-  stack--;
-  *stack = 0; // EBX
-  stack--;
-  *stack = 0; // ESP (Ignored)
-  stack--;
-  *stack = 0; // EBP
-  stack--;
-  *stack = 0; // ESI
-  stack--;
-  *stack = 0; // EDI
-
-  // 4. Segment Registers (Popped First)
-  stack--;
-  *stack = 0x10; // DS (Kernel Data Segment)
-
-  task->context.esp = (uint32_t)stack;
-
-  task->context.ebp = 0;
-  task->context.eip = (uint32_t)entry_point;
-  task->context.eflags = 0x202;
-  task->context.cs = 0x08;
-  task->context.ds = 0x10;
+  arch_prepare_task(task, (uintptr_t)entry_point);
 
   process_table[slot] = task;
 
@@ -193,39 +145,39 @@ task_t *process_create_user(const char *name, uint32_t entry_va, int priority) {
     return NULL;
   }
 
-  uint32_t *stack = (uint32_t *)((char *)task->kernel_stack + KERNEL_STACK_SIZE);
-
-  *--stack = USER_DATA_SEGMENT;
-  *--stack = USER_STACK_TOP - 4;
-  *--stack = 0x202;
-  *--stack = USER_CODE_SEGMENT;
-  *--stack = entry_va;
-
-  *--stack = 0;
-  *--stack = 0;
-
-  *--stack = 0;
-  *--stack = 0;
-  *--stack = 0;
-  *--stack = 0;
-  *--stack = 0;
-  *--stack = 0;
-  *--stack = 0;
-  *--stack = 0;
-
-  *--stack = USER_DATA_SEGMENT;
-
-  task->context.esp = (uint32_t)stack;
-  task->context.eip = entry_va;
-  task->context.eflags = 0x202;
-  task->context.cs = USER_CODE_SEGMENT;
-  task->context.ds = USER_DATA_SEGMENT;
-  task->context.ss = USER_DATA_SEGMENT;
+  arch_prepare_task(task, entry_va);
 
   process_table[slot] = task;
 
   scheduler_enqueue(task);
   return task;
+}
+
+// GRUB's original module remains reserved. Each session owns its mapped
+// frames so ordinary address-space teardown can free them on exit.
+static uint32_t shell_image, shell_size;
+static task_t *shell;
+static unsigned session_start, rapid_faults;
+
+void process_start_shell(uint32_t image, uint32_t size) {
+  shell_image = image;
+  shell_size = size;
+  session_start = timer_uptime_seconds();
+  if (!size || size > USER_STACK_BOTTOM - USER_CODE_VA)
+    PANIC("Invalid adhSH image");
+  shell = process_create_user("adhSH", USER_CODE_VA, 0);
+  if (!shell) PANIC("Cannot create adhSH");
+  for (uint32_t offset = 0; offset < size; offset += PAGE_SIZE) {
+    uint32_t frame = pmm_alloc_page();
+    if (!frame) PANIC("No memory for adhSH");
+    unsigned bytes = size - offset;
+    if (bytes > PAGE_SIZE) bytes = PAGE_SIZE;
+    memset((void *)frame, 0, PAGE_SIZE);
+    memcpy((void *)frame, (void *)(image + offset), bytes);
+    if (!paging_map_page(shell->mm, USER_CODE_VA + offset, frame, PAGE_USER))
+      PANIC("Cannot map adhSH");
+  }
+  KINFO("adhSH started (PID %d)\n", shell->pid);
 }
 
 void process_destroy(task_t *task) {
@@ -252,29 +204,46 @@ task_t *process_current(void) { return current_task; }
 
 void process_set_current(task_t *task) { current_task = task; }
 
-void process_exit(int exit_code) {
-  task_t *current = process_current();
-  asm volatile("cli" ::: "memory");
+// Called with interrupts disabled. A task belongs to exactly one queue.
+static void terminate(task_t *current, int exit_code) {
+  if (current->state == TASK_RUNNING)
+    scheduler_dequeue(current);
+  else
+    keyboard_cancel_read(current);
   current->exit_code = exit_code;
   current->state = TASK_ZOMBIE;
 
-  scheduler_dequeue(current);
-
-  printf("Process %d (%s) exiting with code %d\n", current->pid, current->name,
+  KINFO("Process %d (%s) exiting with code %d\n", current->pid, current->name,
          exit_code);
 
   if (reaper && reaper->state == TASK_INTERRUPTIBLE) {
     reaper->state = TASK_RUNNING;
     scheduler_enqueue(reaper);
   }
+}
+
+int process_kill(int pid) {
+  task_t *target = process_get_by_pid(pid);
+  if (pid <= 0) return -EINVAL;
+  if (!target || (target->state != TASK_RUNNING && target->state != TASK_INTERRUPTIBLE))
+    return -ESRCH;
+  if (!target->is_user) return -EPERM;
+  if (target == process_current()) process_exit(137);
+  terminate(target, 137);
+  return 0;
+}
+
+void process_exit(int exit_code) {
+  arch_interrupts(false);
+  terminate(process_current(), exit_code);
   // Switch through the interrupt return path before the reaper frees our stack.
   process_yield();
   for (;;)
-    asm volatile("hlt");
+    arch_idle();
 }
 
 void process_yield(void) {
-  asm volatile("movl $0, %%eax; int $0x80" ::: "eax", "memory");
+  arch_yield();
 }
 
 void process_print_all(void) {
@@ -314,28 +283,37 @@ void process_print_all(void) {
 }
 
 task_t *process_get_by_pid(int pid) {
-  for (int i = 0; i < MAX_PROCESSES; i++) {
-    if (process_table[i] && process_table[i]->pid == pid) {
-      return process_table[i];
-    }
-  }
-  return NULL;
+  return pid > 0 && pid <= MAX_PROCESSES ? process_table[pid - 1] : NULL;
 }
 
 void reaper_task(void) {
   while (1) {
     // Keep the scan and transition to sleep atomic with respect to exit.
-    asm volatile("cli" ::: "memory");
+    arch_interrupts(false);
     for (int i = 0; i < MAX_PROCESSES; i++) {
       task_t *task = process_table[i];
       if (task && task->state == TASK_ZOMBIE) {
-        printf("Reaper: Killing Task (%d)\n", task->pid);
+        KINFO("Reaper: Killing Task (%d)\n", task->pid);
+        bool restart = task == shell;
+        if (restart) {
+          if (task->exit_code != 0 && task->exit_code != 137 &&
+              timer_uptime_seconds() - session_start < 3)
+            rapid_faults++;
+          else
+            rapid_faults = 0;
+          if (rapid_faults >= 3)
+            PANIC_CODE("adhSH repeatedly failed during startup", task->exit_code);
+        }
         process_destroy(task);
+        if (restart) {
+          keyboard_reset_input();
+          process_start_shell(shell_image, shell_size);
+        }
       }
     }
     reaper->state = TASK_INTERRUPTIBLE;
     scheduler_dequeue(reaper);
     process_yield();
-    asm volatile("sti" ::: "memory");
+    arch_interrupts(true);
   }
 }

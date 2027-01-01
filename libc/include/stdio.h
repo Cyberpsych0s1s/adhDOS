@@ -2,6 +2,7 @@
 #define _STDIO_H
 
 #include <stddef.h>
+#include <stdarg.h>
 #include <sys/cdefs.h>
 
 #define EOF (-1)
@@ -12,6 +13,7 @@ extern "C"
 #endif
 
 int printf(const char* __restrict, ...);
+int vprintf(const char* __restrict, va_list);
 int putchar(int);
 int puts(const char*);
 

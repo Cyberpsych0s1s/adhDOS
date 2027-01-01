@@ -73,6 +73,8 @@ struct task_struct {
 typedef struct task_struct task_t;
 
 void process_init(void);
+void process_start_shell(uint32_t image, uint32_t size);
+int process_kill(int pid);
 task_t* process_create(const char *name, void (*entry_point)(void), int priority);
 task_t* process_create_user(const char *name, uint32_t entry_va, int priority);
 void process_destroy(task_t *task);

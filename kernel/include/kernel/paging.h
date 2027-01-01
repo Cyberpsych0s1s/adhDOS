@@ -44,6 +44,5 @@ bool paging_is_mapped(address_space_t *space, uint32_t virtual);
 void paging_map_range(address_space_t *space, uint32_t virt_start, uint32_t phys_start, uint32_t size, uint32_t flags);
 void paging_identity_map(address_space_t *space, uint32_t start, uint32_t size, uint32_t flags);
 
-void page_fault_handler(uint32_t error_code, uint32_t faulting_addr);
 
 #endif
